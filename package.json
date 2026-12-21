@@ -1,0 +1,35 @@
+{
+  "name": "courtyard-community",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "demo": "node server.js --demo",
+    "test": "node --test --test-concurrency=2 test/*.test.js",
+    "browser": "node test/browser.js",
+    "bench": "node scripts/bench.js"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@fastify/cookie": "^11.1.6",
+    "@fastify/rate-limit": "^11.3.0",
+    "@fastify/static": "^11.0.0",
+    "@fontsource-variable/dm-sans": "^5.3.1",
+    "@fontsource-variable/manrope": "^5.3.2",
+    "fastify": "^5.12.10",
+    "jsqr": "^1.4.0",
+    "lucide": "^1.94.0",
+    "pg": "^8.23.1",
+    "qrcode": "^1.5.4",
+    "stripe": "^23.4.0"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3"
+  }
+}

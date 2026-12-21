@@ -1,0 +1,44 @@
+.pg-amenities .btn {
+  min-height: 40px;
+}
+.pg-amenities .slots {
+  gap: 8px;
+  margin-top: 10px;
+}
+.pg-amenities .slot {
+  min-width: 84px;
+  font-variant-numeric: tabular-nums;
+}
+.pg-amenities .slot[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.pg-amenities .am-row {
+  align-items: flex-start;
+}
+.pg-amenities .row-side {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+@media (max-width: 560px) {
+  .pg-amenities .slot {
+    min-width: 64px;
+  }
+  .pg-amenities .row:not(.am-row) {
+    flex-wrap: wrap;
+  }
+  .pg-amenities .row:not(.am-row) .row-side {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+.pg-amenities input[type='date'] {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}

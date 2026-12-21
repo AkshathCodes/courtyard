@@ -1,0 +1,100 @@
+/* Help page. Page rules are scoped to .pg-help; dialogs mount on <body>, so modal parts use .help-* classes. */
+.pg-help .row-open {
+  all: unset;
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--ink);
+}
+.pg-help .row-open:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.pg-help .btn.sm {
+  min-height: 40px;
+}
+.pg-help .btn.sm[aria-pressed='true'] {
+  background: var(--mint-2);
+  border-color: var(--green);
+  color: var(--green-ink);
+}
+.pg-help .photo-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  color: var(--ink-3);
+}
+.pg-help .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.help-stars {
+  display: inline-flex;
+  gap: 2px;
+  vertical-align: middle;
+  color: var(--amber);
+}
+.help-stars .ic {
+  width: 16px;
+  height: 16px;
+}
+.help-stars .ic.on {
+  fill: currentColor;
+}
+.help-rate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.help-rate .btn {
+  min-height: 40px;
+  min-width: 44px;
+}
+.help-comment {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.help-comment p {
+  margin: 4px 0 0;
+}
+.help-qr {
+  min-height: 40px;
+  margin: 12px 0;
+}
+.help-qr .qr {
+  display: inline-block;
+  padding: 12px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+}
+.help-qr img {
+  display: block;
+  width: 240px;
+  max-width: 100%;
+  height: auto;
+}
+
+@media print {
+  body.help-printing > :not(dialog) {
+    display: none !important;
+  }
+  body.help-printing .modal-head,
+  body.help-printing .modal-foot,
+  body.help-printing .no-print {
+    display: none !important;
+  }
+  body.help-printing .modal-body > :not(.help-qr) {
+    display: none !important;
+  }
+}

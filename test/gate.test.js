@@ -1,0 +1,126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fixture } from './fixture.js';
+const window = () => ({
+  valid_from: new Date(Date.now() - 1000).toISOString(),
+  valid_until: new Date(Date.now() + 3600000).toISOString(),
+});
+
+test('resident preapproves visitor and guard audits entry and exit', async (t) => {
+  const call = await fixture(t);
+  const pass = await call(1, 'POST', '/api/gate/passes', {
+    ...window(),
+    visitor_name: 'Alex Visitor',
+    purpose: 'Visit',
+    pass_type: 'visitor',
+  });
+  assert.equal(pass.status, 'approved');
+  const entered = await call(3, 'POST', `/api/gate/passes/${pass.id}/check-in`);
+  assert.equal(entered.event.event_type, 'check-in');
+  const exited = await call(3, 'POST', `/api/gate/passes/${pass.id}/check-out`);
+  assert.equal(exited.event.event_type, 'check-out');
+  assert.equal((await call(3, 'GET', '/api/gate/events')).length, 2);
+});
+
+test('guard walk-in awaits resident decision and denial blocks entry', async (t) => {
+  const call = await fixture(t);
+  const p = await call(3, 'POST', '/api/gate/walk-ins', {
+    unit_id: 1,
+    visitor_name: 'Walk in',
+    purpose: 'Drop by',
+    pass_type: 'visitor',
+  });
+  assert.equal(p.status, 'pending');
+  const decided = await call(1, 'POST', `/api/gate/passes/${p.id}/decision`, { decision: 'deny' });
+  assert.equal(decided.status, 'denied');
+  await call(3, 'POST', `/api/gate/passes/${p.id}/check-in`, undefined, 400);
+});
+
+test('parcel collection and domestic staff pass revoke are unit scoped', async (t) => {
+  const call = await fixture(t);
+  const parcel = await call(3, 'POST', '/api/gate/parcels', {
+    unit_id: 1,
+    recipient_name: 'Mira Shah',
+    description: 'Box',
+  });
+  const collected = await call(1, 'POST', `/api/gate/parcels/${parcel.id}/collect`);
+  assert.ok(collected.collected_at);
+  await call(5, 'POST', `/api/gate/parcels/${parcel.id}/collect`, undefined, 400);
+  const staff = await call(1, 'POST', '/api/gate/staff-passes', {
+    ...window(),
+    staff_name: 'Rina',
+    purpose: 'Cleaning',
+  });
+  assert.equal((await call(1, 'POST', `/api/gate/staff-passes/${staff.id}/revoke`)).status, 'revoked');
+});
+
+test('material movement is unit scoped and can be transitioned once', async (t) => {
+  const call = await fixture(t);
+  const material = await call(1, 'POST', '/api/gate/materials', {
+    carrier: 'Moving van',
+    description: 'One sofa',
+  });
+  assert.equal(material.status, 'active');
+  assert.equal(
+    (await call(1, 'GET', '/api/gate/materials')).some((x) => x.id === material.id),
+    true,
+  );
+  await call(5, 'POST', `/api/gate/materials/${material.id}/revoke`, undefined, 403);
+  assert.equal((await call(3, 'POST', `/api/gate/materials/${material.id}/release`)).status, 'released');
+  await call(3, 'POST', `/api/gate/materials/${material.id}/release`, undefined, 400);
+  const alert = await call.app.db.query(
+    "SELECT message FROM alerts WHERE unit_id=1 AND page='gate' ORDER BY id DESC LIMIT 1",
+  );
+  assert.equal(alert.rows[0].message, 'Material released');
+});
+
+test('guard records staff attendance check-in and check-out', async (t) => {
+  const call = await fixture(t);
+  const passes = await call(1, 'GET', '/api/gate/staff-passes');
+  const pass = passes.find((x) => x.staff_name === 'Rina Patel');
+  assert.ok(pass);
+  assert.equal(
+    (await call(3, 'POST', `/api/gate/staff-passes/${pass.id}/check-in`)).event.event_type,
+    'check-in',
+  );
+  assert.equal(
+    (await call(3, 'POST', `/api/gate/staff-passes/${pass.id}/check-out`)).event.event_type,
+    'check-out',
+  );
+  assert.equal(
+    (await call(1, 'GET', '/api/gate/staff-passes')).find((x) => x.id === pass.id).last_attendance,
+    'check-out',
+  );
+  const alerts = await call.app.db.query(
+    "SELECT message FROM alerts WHERE unit_id=1 AND page='gate' AND message LIKE 'Staff %' ORDER BY id",
+  );
+  assert.deepEqual(
+    alerts.rows.map((x) => x.message),
+    ['Staff check-in: Rina Patel', 'Staff check-out: Rina Patel'],
+  );
+});
+
+test('material photos are fetched separately and only by authorized units or gate staff', async (t) => {
+  const call = await fixture(t);
+  const photo =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR5kAAAAASUVORK5CYII=';
+  const item = await call(1, 'POST', '/api/gate/materials', {
+    carrier: 'Test mover',
+    description: 'Chair',
+    photo,
+  });
+  const entries = await call(1, 'GET', '/api/gate/materials');
+  assert.equal(entries[0].has_photo, true);
+  assert.equal(entries[0].photo, undefined);
+  const url = '/api/gate/materials/' + item.id + '/photo';
+  await call(5, 'GET', url, undefined, 404);
+  const auth = await call.app.inject({
+    method: 'POST',
+    url: '/api/demo',
+    payload: { id: 3 },
+    headers: { 'x-courtyard': '1' },
+  });
+  const image = await call.app.inject({ url, cookies: { courtyard: auth.cookies[0].value } });
+  assert.equal(image.headers['content-type'], 'image/png');
+  assert.equal(image.rawPayload.toString('base64'), photo.split(',')[1]);
+});
