@@ -52,6 +52,9 @@ const app = document.getElementById('app');
 const OUT = 'cy:signedout';
 let alerts = [],
   pollT,
+  feed,
+  refreshTimer,
+  gateTimer,
   routeSeq = 0;
 
 const parseHash = () => {
@@ -98,7 +101,7 @@ async function boot() {
 
 /* ---------- sign in / invitation ---------- */
 function authView(mode) {
-  clearInterval(pollT);
+  stopFeed();
   const { slug, params } = parseHash();
   mode ||= slug === 'join' ? 'join' : 'signin';
   const join = mode === 'join';
@@ -244,12 +247,71 @@ function shell() {
       toast('Signed out');
     },
   });
+  stopFeed();
   route();
-  clearInterval(pollT);
-  pollAlerts();
-  pollT = setInterval(() => document.visibilityState === 'visible' && pollAlerts(), 30000);
+  startFeed();
 }
 
+function stopFeed() {
+  clearInterval(pollT);
+  clearTimeout(refreshTimer);
+  clearTimeout(gateTimer);
+  feed?.close();
+  feed = null;
+  alerts = [];
+}
+function startFeed() {
+  const user = session.user;
+  const reloadGate = () => {
+    if (
+      parseHash().slug === 'gate' &&
+      !document.querySelector('dialog[open]') &&
+      !document.activeElement?.matches('input,textarea,select')
+    )
+      document.querySelector('.pg-gate')?.dispatchEvent(new Event('gate-refresh'));
+  };
+  if ('EventSource' in window) {
+    const stream = (feed = new EventSource('/api/alerts/live'));
+    let connected = false;
+    stream.addEventListener('ready', () => {
+      pollAlerts();
+      if (connected) reloadGate();
+      connected = true;
+    });
+    stream.addEventListener('gate', () => {
+      clearTimeout(gateTimer);
+      gateTimer = setTimeout(reloadGate, 250);
+    });
+    stream.onmessage = () => {
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(async () => {
+        const previous = alerts[0]?.id;
+        await pollAlerts();
+        if (session.user !== user || !alerts.length || previous === alerts[0].id) return;
+        const item = alerts[0];
+        if (item.page === 'gate' && user.role === 'resident') reloadGate();
+        if (!item.seen) toast(item.message);
+      }, 150);
+    };
+    stream.addEventListener('expired', () => {
+      stream.close();
+      // A role or unit change also rotates the cookie. Let the active page finish that change first.
+      setTimeout(async () => {
+        if (stream !== feed) return;
+        await loadSession();
+        if (!session.user) authView('signin');
+        else {
+          leaveDenied();
+          shell();
+        }
+      }, 600);
+    });
+  }
+  pollT = setInterval(() => {
+    if (document.visibilityState === 'visible' && (!feed || feed.readyState !== EventSource.OPEN))
+      pollAlerts();
+  }, 30000);
+}
 function closePops() {
   document.querySelectorAll('.pop').forEach((p) => (p.hidden = true));
   document.querySelectorAll('[aria-haspopup]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
@@ -296,7 +358,10 @@ function renderAccount() {
 
 async function pollAlerts() {
   try {
-    alerts = (await api('/api/alerts')) || [];
+    const user = session.user;
+    const result = await api('/api/alerts');
+    if (user !== session.user) return;
+    alerts = result || [];
   } catch {
     return;
   }

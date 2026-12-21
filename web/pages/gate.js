@@ -17,6 +17,8 @@ import {
   badge,
   label,
   fmtDT,
+  fmtDate,
+  fmtTime,
   rel,
   toLocalInput,
   fromLocalInput,
@@ -33,6 +35,7 @@ const TABS = [
   ['parcels', 'Parcels', 'package'],
   ['materials', 'Materials', 'boxes'],
   ['staff', 'Staff passes', 'id-card'],
+  ['history', 'History', 'history'],
   ['events', 'Activity log', 'scroll-text'],
 ];
 const MAX_PHOTO = 1_000_000;
@@ -96,7 +99,7 @@ export default async function render(root, ctx) {
     isAdmin = role === 'admin';
   const canDecide = isRes || isAdmin; // decide passes, revoke staff passes
   const seeLog = isGuard || isAdmin;
-  const tabs = TABS.filter(([id]) => id !== 'events' || seeLog);
+  const tabs = TABS.filter(([id]) => (id !== 'events' || seeLog) && (id !== 'history' || isRes));
   const asked = ctx.params?.get('tab');
   const state = { tab: tabs.some(([id]) => id === asked) ? asked : 'passes', q: '', hl: null };
   const cache = new Map(),
@@ -288,6 +291,45 @@ export default async function render(root, ctx) {
     return write(`/api/gate/staff-passes/${E(id)}/revoke`, {}, 'Staff pass revoked');
   };
 
+  const cancelPass = async ({ id }) => {
+    if (
+      !(await confirmBox('Cancel this visitor pass? The visitor will no longer be able to enter with it.', {
+        title: 'Cancel visitor pass',
+        ok: 'Yes, cancel pass',
+      }))
+    )
+      return;
+    return write(`/api/gate/passes/${E(id)}/cancel`, {}, 'Visitor pass cancelled');
+  };
+
+  /** Staff attendance loads only when the button is pressed; failures show inside the dialog. */
+  const showAttendance = ({ id, name }) =>
+    modal({
+      title: `Attendance${name ? ' · ' + name : ''}`,
+      body: html`<div class="att">${loading(2)}</div>`,
+      onOpen: async (d) => {
+        const box = d.querySelector('.att');
+        try {
+          const rows = listOf(await api(`/api/gate/staff-passes/${E(id)}/attendance`));
+          mount(
+            box,
+            rows.length
+              ? html`<div class="list">${rows.map(
+                  (a) =>
+                    html`<div class="row"><div class="row-main"><div class="row-title">${fmtDate(a.created_at)} · ${fmtTime(a.created_at)}</div></div><div class="row-side">${badge(a.event_type || 'event')}</div></div>`,
+                )}</div>`
+              : empty({
+                  icon: 'scroll-text',
+                  title: 'No attendance yet',
+                  text: 'Check-ins and check-outs for this pass appear here.',
+                }),
+          );
+        } catch (e) {
+          mount(box, errorBox(e));
+        }
+      },
+    });
+
   /** Camera QR scanner. Loads jsQR lazily; stops all tracks on close. */
   const scanQr = async () => {
     let found = null,
@@ -379,6 +421,8 @@ export default async function render(root, ctx) {
       }
       if (isRes && p.status === 'approved' && group !== 'past')
         b.push(btn('show-pass', 'Show pass', 'qr-code', 'btn sm', { id: p.id }));
+      if (isRes && p.status === 'approved' && !p.checked_in_at && now <= t(p.valid_until))
+        b.push(btn('cancel-pass', 'Cancel pass', 'ban', 'btn sm danger', { id: p.id }));
       if (isGuard && p.status === 'approved' && !p.checked_out_at) {
         if (p.checked_in_at) b.push(btn('check-out', 'Check out', 'log-out', 'btn sm', { id: p.id }));
         else if (inWin) b.push(btn('check-in', 'Check in', 'log-in', 'btn sm primary', { id: p.id }));
@@ -516,6 +560,10 @@ export default async function render(root, ctx) {
     const row = (x) => {
       const b = [],
         here = inside(x);
+      if (isRes || isGuard || isAdmin)
+        b.push(
+          btn('staff-attendance', 'Attendance', 'history', 'btn sm', { id: x.id, name: x.staff_name }),
+        );
       if (canDecide && live(x))
         b.push(btn('revoke-staff', 'Revoke', 'ban', 'btn sm danger', { id: x.id, name: x.staff_name }));
       if (isGuard) {
@@ -569,11 +617,27 @@ export default async function render(root, ctx) {
     return html`<div class="list">${all.map((e) => html`<div class="row"><div class="row-main"><div class="row-title">${label(e.event_type || e.action || 'event')}</div><div class="row-meta">${e.details || ''}${e.unit_id ? ` · Unit #${e.unit_id}` : ''}${e.pass_id ? ` · Pass #${e.pass_id}` : e.staff_pass_id ? ` · Staff pass #${e.staff_pass_id}` : e.parcel_id ? ` · Parcel #${e.parcel_id}` : ''}</div></div><div class="row-side"><span class="muted num">${fmtDT(e.created_at || e.at)}</span></div></div>`)}</div>`;
   }
 
+  /** Resident-only; fetched when the tab is opened (draw() runs views lazily). */
+  async function historyView() {
+    const all = listOf(await api('/api/gate/history'));
+    if (!all.length)
+      return empty({
+        icon: 'history',
+        title: 'No movements yet',
+        text: 'Check-ins and check-outs for your visitors and staff appear here.',
+      });
+    return html`<div class="list">${all.map(
+      (x) =>
+        html`<div class="row"><div class="row-main"><div class="row-title">${x.name || 'Unnamed guest'}</div>${x.details ? html`<div class="row-meta">${x.details}</div>` : ''}<div class="row-meta num">${fmtDate(x.created_at)} · ${fmtTime(x.created_at)}</div></div><div class="row-side">${badge(x.event_type || 'event')}</div></div>`,
+    )}</div>`;
+  }
+
   const views = {
     passes: passesView,
     parcels: parcelsView,
     materials: materialsView,
     staff: staffView,
+    history: historyView,
     events: eventsView,
   };
   const shell = (
@@ -582,15 +646,18 @@ export default async function render(root, ctx) {
     <div class="seg" role="tablist" aria-label="Gate sections">${tabs.map(([id, name, ic]) => html`<button type="button" role="tab" aria-selected="${String(id === state.tab)}" data-act="tab" data-tab="${id}">${icon(ic)}${name}</button>`)}</div>
     <div class="stack">${body}</div>`;
 
-  async function draw() {
-    mount(root, shell(loading(3)));
+  let revision = 0;
+  root.addEventListener('gate-refresh', () => draw(true));
+  async function draw(quiet = false) {
+    const current = ++revision;
+    if (!quiet) mount(root, shell(loading(3)));
     let body;
     try {
       body = await views[state.tab]();
     } catch (e) {
       body = errorBox(e, 'reload');
     }
-    mount(root, shell(body));
+    if (current === revision) mount(root, shell(body));
   }
 
   acts(root, {
@@ -615,6 +682,8 @@ export default async function render(root, ctx) {
     'check-in': ({ id }) => write(`/api/gate/passes/${E(id)}/check-in`, {}, 'Visitor checked in'),
     'check-out': ({ id }) => write(`/api/gate/passes/${E(id)}/check-out`, {}, 'Visitor checked out'),
     'show-pass': showPass,
+    'cancel-pass': cancelPass,
+    'staff-attendance': showAttendance,
     collect: ({ id }) => write(`/api/gate/parcels/${E(id)}/collect`, {}, 'Parcel marked collected'),
     'revoke-staff': revokeStaff,
     'new-mat': newMaterial,

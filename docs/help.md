@@ -1,10 +1,12 @@
 # Maintenance and local services
 
-GET /api/help returns array [{id,title,category,description,status,location,created_at,updated_at,assigned_to (staff name or null),rating,escalated,has_photo}] for unit, staff/admin site-wide.
+GET /api/help returns array [{id,title,category,description,status,location,created_at,updated_at,assigned_to (staff name or null),rating,escalated,urgent,escalation_level,next_escalation_at,has_photo}] for the resident's unit or staff/admin site-wide. Ticket text remains private to that scope.
 
 GET /api/help/:id same with comments:[{name,body,created_at,has_photo,id}], photo (image data URL or null), each comment includes photo too.
 
-POST /api/help {title,category,description,location,photo?} (category free text, image JPEG/PNG/WebP data URL up to 1 MB, five attachments per ticket).
+POST /api/help {title,category,description,location,photo?,urgent?} (category free text, image JPEG/PNG/WebP data URL up to 1 MB, five attachments per ticket; urgent is optional boolean).
+
+GET /api/help/policies is staff/admin and returns [{category,hours:[integer,...]}]. Admin POST /api/help/policies {category,hours:[1,4,24]} configures one to three increasing hour thresholds since creation or reopen. Default thresholds are 48, 96 and 168 hours. Urgent tickets use half of each threshold. next_escalation_at is null after resolution or the final escalation level.
 
 POST /api/help/:id/comment {body,photo?}.
 

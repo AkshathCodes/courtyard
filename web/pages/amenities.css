@@ -33,6 +33,35 @@
     justify-content: flex-start;
   }
 }
+.pg-amenities .am-total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 4px 0 4px;
+  padding: 10px 14px;
+  border-radius: var(--r-sm);
+  background: var(--mint-2);
+  color: var(--green-ink);
+  font-weight: 650;
+}
+.pg-amenities .am-total-val {
+  font:
+    800 20px/1.2 Manrope,
+    sans-serif;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.pg-amenities .booking-note {
+  display: block;
+  max-width: 100%;
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-size: 13px;
+}
 .pg-amenities input[type='date'] {
   min-height: 40px;
   padding: 0 12px;

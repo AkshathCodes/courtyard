@@ -19,6 +19,7 @@ import {
   toast,
   session,
   safeUrl,
+  confirmBox,
 } from '../ui.js';
 
 const bal = (b) => Math.max(0, (b.total_cents || 0) - (b.paid_cents || 0));
@@ -33,7 +34,17 @@ const soft = (p) =>
   });
 const encId = (id) => encodeURIComponent(id);
 const num = (row, name) => Number(row.querySelector(`[name=${name}]`).value) || 0;
+const fmtNum = (v) =>
+  v == null || v === '' || !Number.isFinite(Number(v)) ? '—' : Number(v).toLocaleString();
 const CHECKOUT = 'cy:checkout';
+const KINDS = [
+  ['water', 'Water'],
+  ['electricity', 'Electricity'],
+  ['gas', 'Gas'],
+  ['generator', 'Generator'],
+];
+// Tabs that are fetched only when the user opens them.
+const LAZY = { meters: '/api/bills/meters', transfers: '/api/bills/transfers' };
 const dialog = (o) =>
   modal({
     ...o,
@@ -82,9 +93,20 @@ const itemRow = () => html`<div class="item-row">
 export default async function render(root, ctx) {
   const role = ctx.user?.role,
     resident = role === 'resident',
-    manage = role === 'admin' || role === 'staff';
+    manage = role === 'admin' || role === 'staff',
+    admin = role === 'admin';
   const demo = !!session.demo;
-  const S = { bills: [], payments: [], meters: [], tab: 'bills', error: null };
+  const S = {
+    bills: [],
+    payments: [],
+    meters: [],
+    transfers: [],
+    tab: 'bills',
+    error: null,
+    notice: null,
+    lazy: {},
+  };
+  const lz = (k) => (S.lazy[k] ||= { st: 'idle', err: null });
 
   const reminderBtn = html`<button type="button" class="btn" data-act="reminder">${icon('bell')}Send reminder</button>`;
   const newBtn = html`<button type="button" class="btn primary" data-act="new-bill">${icon('plus')}New bill</button>`;
@@ -93,7 +115,7 @@ export default async function render(root, ctx) {
     resident
       ? 'Dues, balances and your payment history.'
       : 'Ledger, meter readings and reminders for your site.',
-    html`${manage ? reminderBtn : ''}${role === 'admin' ? newBtn : ''}`,
+    html`${manage ? reminderBtn : ''}${admin ? newBtn : ''}`,
   );
 
   // Returning from hosted checkout: the URL alone proves nothing. Strip it and only
@@ -139,15 +161,39 @@ export default async function render(root, ctx) {
   async function reload() {
     S.error = null;
     try {
-      [S.bills, S.payments, S.meters] = await Promise.all([
+      const [bills, pays, mets] = await Promise.all([
         soft(api('/api/bills')),
         resident ? soft(api('/api/bills/payments')) : [],
         manage ? soft(api('/api/bills/meters')) : [],
       ]);
+      S.bills = bills;
+      S.payments = pays;
+      if (manage) {
+        // Staff and admin get meter readings on load; residents fetch them lazily on the tab.
+        S.meters = mets;
+        lz('meters').st = 'ok';
+      }
     } catch (e) {
       S.error = e;
     }
     verify();
+    draw();
+  }
+
+  /** Fetches a lazy tab's data on user action (tab open or retry). */
+  async function loadLazy(k) {
+    const L = lz(k);
+    if (L.st === 'loading') return;
+    L.st = 'loading';
+    L.err = null;
+    draw();
+    try {
+      S[k] = (await soft(api(LAZY[k]))) || [];
+      L.st = 'ok';
+    } catch (e) {
+      L.err = e;
+      L.st = 'err';
+    }
     draw();
   }
 
@@ -216,7 +262,7 @@ export default async function render(root, ctx) {
 
   const billView = () =>
     S.bills.length
-      ? html`<div class="list">${S.bills.map((b) => html`<div class="row"><div class="row-main"><button type="button" class="open" data-act="open-bill" data-id="${b.id}">Period ${b.period}</button><span class="row-meta">Due ${dd(b.due_date)} · Total ${money(b.total_cents)}</span></div><div class="row-side">${badge(b.status)}<span class="bal"><span class="muted">Balance</span> <strong class="num">${money(bal(b))}</strong></span></div></div>`)}</div>`
+      ? html`<div class="list">${S.bills.map((b) => html`<div class="row"><div class="row-main"><button type="button" class="open" data-act="open-bill" data-id="${b.id}">${admin ? b.unit + ' · ' : ''}Period ${b.period}</button><span class="row-meta">Due ${dd(b.due_date)} · Total ${money(b.total_cents)}</span></div><div class="row-side">${badge(b.status)}<span class="bal"><span class="muted">Balance</span> <strong class="num">${money(bal(b))}</strong></span></div></div>`)}</div>`
       : empty({
           icon: 'receipt',
           title: 'No bills yet',
@@ -234,18 +280,58 @@ export default async function render(root, ctx) {
           text: 'Payments you make will be listed here with their references.',
         });
 
-  const meterView =
-    () => html`<div class="tools"><p class="muted">Readings recorded for this site.</p><button type="button" class="btn primary sm" data-act="meter-add">${icon('gauge')}Record reading</button></div>
-    ${
-      S.meters.length
-        ? html`<div class="list">${S.meters.map((m) => html`<div class="row"><div class="row-main"><span class="row-title">${m.unit}</span><span class="row-meta">${fmtDT(m.recorded_at)}${m.recorded_by ? html` · ${m.recorded_by}` : ''}</span></div><div class="row-side"><span class="num">${m.reading}</span></div></div>`)}</div>`
-        : empty({
-            icon: 'gauge',
-            title: 'No meter readings yet',
-            text: 'Record a reading to start tracking usage by unit.',
-            action: html`<button type="button" class="btn primary" data-act="meter-add">${icon('gauge')}Record reading</button>`,
-          })
-    }`;
+  const meterRow = (m) => {
+    const billed =
+      m.consumption != null && m.rate_cents != null ? Math.round(m.consumption * m.rate_cents) : null;
+    return html`<div class="row"><div class="row-main"><span class="row-title">${m.kind ? label(m.kind) : 'Meter'} · ${m.unit || '—'}</span><span class="row-meta">${fmtDT(m.recorded_at)}${m.recorded_by ? html` · ${m.recorded_by}` : ''}</span><span class="row-meta"><span>Reading <span class="num">${fmtNum(m.reading)}</span> · Previous <span class="num">${fmtNum(m.previous_reading)}</span></span></span>${m.rate_cents != null ? html`<span class="row-meta"><span>Rate <span class="num">${money(m.rate_cents)}</span> per unit${billed != null ? html` · Billed <span class="num">${money(billed)}</span>` : ''}</span></span>` : ''}</div><div class="row-side">${m.consumption == null ? html`<span class="muted">Baseline</span>` : html`<span class="bal"><span class="muted">Consumption</span> <strong class="num">${fmtNum(m.consumption)}</strong></span>`}${m.bill_id ? html`<button type="button" class="btn ghost sm" data-act="open-bill" data-id="${m.bill_id}">${icon('receipt')}View bill</button>` : ''}</div></div>`;
+  };
+
+  const meterView = () => {
+    const L = lz('meters');
+    const bar = html`<div class="tools"><p class="muted">${resident ? 'Meter readings for your unit.' : 'Readings recorded for this site.'}</p>${manage ? html`<button type="button" class="btn primary sm" data-act="meter-add">${icon('gauge')}Record reading</button>` : ''}</div>`;
+    if (L.st === 'err') return html`${bar}${errorBox(L.err, 'retry-tab')}`;
+    if (L.st !== 'ok') return html`${bar}${loading()}`;
+    return S.meters.length
+      ? html`${bar}<div class="list">${S.meters.map(meterRow)}</div>`
+      : html`${bar}${empty({
+          icon: 'gauge',
+          title: 'No meter readings yet',
+          text: resident
+            ? 'Readings for your unit appear here once the office records them.'
+            : 'Record a reading to start tracking usage by unit.',
+          action: manage
+            ? html`<button type="button" class="btn primary" data-act="meter-add">${icon('gauge')}Record reading</button>`
+            : '',
+        })}`;
+  };
+
+  const transferRow = (t) => {
+    const pending = String(t.status).toLowerCase() === 'pending';
+    const meta = [
+      t.unit,
+      t.period ? `Period ${t.period}` : '',
+      t.reference ? `Ref ${t.reference}` : '',
+      fmtDT(t.created_at),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    return html`<div class="row"><div class="row-main"><span class="row-title num">${money(t.amount_cents)}</span><span class="row-meta">${meta}</span></div><div class="row-side">${badge(t.status, /reject|denied|declined/i.test(String(t.status)) ? 'red' : undefined)}${admin && pending ? html`<div class="cluster"><button type="button" class="btn sm" data-act="decide" data-id="${t.id}" data-approve="false">${icon('x')}Reject</button><button type="button" class="btn primary sm" data-act="decide" data-id="${t.id}" data-approve="true">${icon('check')}Approve</button></div>` : ''}</div></div>`;
+  };
+
+  const transferView = () => {
+    const L = lz('transfers');
+    if (L.st === 'err') return errorBox(L.err, 'retry-tab');
+    if (L.st !== 'ok') return loading();
+    return S.transfers.length
+      ? html`<div class="list">${S.transfers.map(transferRow)}</div>`
+      : empty({
+          icon: 'landmark',
+          title: 'No bank transfers',
+          text: resident
+            ? 'Transfers you report for a bill appear here while management verifies them.'
+            : 'Transfers residents report for a bill appear here for verification.',
+        });
+  };
 
   function draw() {
     if (S.error) return mount(root, html`${head}${errorBox(S.error, 'reload')}`);
@@ -253,14 +339,24 @@ export default async function render(root, ctx) {
       ? [
           ['bills', 'Bills'],
           ['payments', 'Payments'],
+          ['meters', 'Meters'],
+          ['transfers', 'Transfers'],
         ]
       : [
-          ['bills', 'Ledger'],
+          ...(admin ? [['bills', 'Ledger']] : []),
           ['meters', 'Meter readings'],
+          ...(admin ? [['transfers', 'Transfers']] : []),
         ];
-    if (!tabs.some(([k]) => k === S.tab)) S.tab = 'bills';
+    if (!tabs.some(([k]) => k === S.tab)) S.tab = tabs[0][0];
     const seg = html`<div class="seg" role="tablist" aria-label="Sections">${tabs.map(([k, l]) => html`<button type="button" role="tab" aria-selected="${String(S.tab === k)}" data-act="tab" data-tab="${k}">${l}</button>`)}</div>`;
-    const view = S.tab === 'meters' ? meterView() : S.tab === 'payments' ? payView() : billView();
+    const view =
+      S.tab === 'meters'
+        ? meterView()
+        : S.tab === 'transfers'
+          ? transferView()
+          : S.tab === 'payments'
+            ? payView()
+            : billView();
     mount(
       root,
       html`${head}${S.notice ? html`<p class="notice" role="status">${S.notice}</p>` : ''}${resident ? summary() : ''}${seg}<div role="tabpanel" class="stack">${view}</div>`,
@@ -269,20 +365,28 @@ export default async function render(root, ctx) {
 
   async function openBill(id) {
     const b = await api(`/api/bills/${encId(id)}`);
-    const payable = resident && bal(b) > 0;
+    const payable = resident && !b.transfer_pending && bal(b) > 0;
+    const transferable = resident && !b.transfer_pending && isUnpaid(b);
+    // Receipts are issued only once the bill is fully paid.
+    const paid = bal(b) === 0 && (b.paid_cents || 0) > 0;
     await dialog({
       title: `Bill ${b.period}`,
       wide: true,
       body: html`<dl class="kv"><dt>Due</dt><dd>${dd(b.due_date)}</dd><dt>Status</dt><dd>${badge(b.status)}</dd><dt>Total</dt><dd class="num">${money(b.total_cents)}</dd><dt>Paid</dt><dd class="num">${money(b.paid_cents)}</dd><dt>Balance</dt><dd class="num">${money(bal(b))}</dd></dl>
         <h3 class="sec">Items</h3>${itemsTable(b.items)}
         <h3 class="sec">Payments</h3>${payList(b.payments)}
-        <div class="cluster actions-row">${payable ? html`<button type="button" class="btn primary" data-act="pay">${icon('credit-card')}Pay ${money(bal(b))}</button>` : ''}${b.paid_cents > 0 ? html`<button type="button" class="btn" data-act="receipt">${icon('receipt')}View receipt</button>` : ''}</div>`,
+        ${b.transfer_pending ? html`<p class="notice">Your bank transfer is awaiting verification.</p>` : ''}<div class="cluster actions-row">${payable ? html`<button type="button" class="btn primary" data-act="pay">${icon('credit-card')}Pay ${money(bal(b))}</button>` : ''}${transferable ? html`<button type="button" class="btn" data-act="transfer">${icon('landmark')}Paid by bank transfer</button>` : ''}${paid ? html`<button type="button" class="btn" data-act="receipt">${icon('receipt')}View receipt</button>` : ''}</div>`,
       onOpen: (d) =>
         acts(d, {
           pay: async () => {
             d.close();
             if (!demo) return checkout(b.id);
             if (await payModal(b)) await reload();
+            return openBill(b.id);
+          },
+          transfer: async () => {
+            d.close();
+            if ((await transferModal(b)) && lz('transfers').st !== 'idle') loadLazy('transfers');
             return openBill(b.id);
           },
           receipt: () => {
@@ -321,6 +425,23 @@ export default async function render(root, ctx) {
           throw new Error(`Enter an amount from $0.01 to ${money(bal(b))}.`);
         await api(`/api/bills/${encId(b.id)}/pay`, { amount_cents: cents });
         toast('Simulated payment recorded.');
+        return true;
+      },
+    });
+
+  // Manual bank-transfer claim. The full balance is claimed; management verifies it.
+  // Resolves true when submitted.
+  const transferModal = (b) =>
+    dialog({
+      title: 'Paid by bank transfer',
+      submit: 'Send for verification',
+      body: html`<p class="notice">Transfer the full balance using the bank details the office gave you, then enter the transfer reference here. Management verifies the transfer and then marks this bill paid. No bank or card details are collected here.</p>
+        <dl class="kv tr-amt"><dt>Bill</dt><dd>Period ${b.period}</dd><dt>Amount</dt><dd class="num">${money(bal(b))}</dd></dl>
+        ${field({ label: 'Transfer reference', name: 'reference', required: true, placeholder: 'Bank confirmation or reference number', attrs: 'maxlength="80"', hint: 'Shown on your bank confirmation, so management can match the payment.' })}`,
+      onSubmit: async ({ reference }) => {
+        if (!reference) throw new Error('Enter the transfer reference.');
+        await api(`/api/bills/${encId(b.id)}/transfer`, { reference, amount_cents: bal(b) });
+        toast('Transfer submitted. Management will verify it.');
         return true;
       },
     });
@@ -424,12 +545,21 @@ export default async function render(root, ctx) {
     await dialog({
       title: 'Record meter reading',
       submit: 'Record',
-      body: html`${unitField(list)}${field({ label: 'Reading', name: 'reading', type: 'number', min: 0, step: 'any', required: true })}`,
+      body: html`${unitField(list)}<div class="grid2">${field({ label: 'Meter type', name: 'kind', type: 'select', options: KINDS, value: 'water', required: true })}${field({ label: 'Reading', name: 'reading', type: 'number', min: 0, step: 1, required: true })}</div>${admin ? field({ label: 'Rate (cents per unit)', name: 'rate_cents', type: 'number', min: 0, step: 1, hint: 'USD cents per unit. Bills the difference from the previous reading.' }) : ''}`,
       onSubmit: async (data) => {
         const reading = Number(data.reading);
+        const rate = admin ? data.rate_cents : null; // null when left blank
         if (!(Number(data.unit_id) > 0) || data.reading == null || !(reading >= 0))
           throw new Error('Choose a unit and enter a reading of zero or more.');
-        await api('/api/bills/meters', { unit_id: Number(data.unit_id), reading });
+        if (!KINDS.some(([k]) => k === data.kind)) throw new Error('Choose a meter type.');
+        if (rate != null && !(Number.isInteger(rate) && rate >= 0))
+          throw new Error('Rate must be a whole number of cents, zero or more.');
+        await api('/api/bills/meters', {
+          unit_id: Number(data.unit_id),
+          kind: data.kind,
+          reading,
+          ...(rate != null ? { rate_cents: rate } : {}),
+        });
         toast('Meter reading recorded.');
         await reload();
         return true;
@@ -440,13 +570,33 @@ export default async function render(root, ctx) {
   acts(root, {
     tab: (ds) => {
       S.tab = ds.tab;
+      // Staff and admin meters are already loaded with the page; only lazy tabs fetch on open.
+      if (LAZY[S.tab] && !(manage && S.tab === 'meters')) return loadLazy(S.tab);
       draw();
     },
+    'retry-tab': () => (LAZY[S.tab] ? loadLazy(S.tab) : draw()),
     reload: () => reload(),
     'open-bill': (ds) => openBill(ds.id),
     'new-bill': () => createBill(),
     reminder: () => reminder(),
     'meter-add': () => addMeter(),
+    decide: async (ds) => {
+      const approve = ds.approve === 'true';
+      const ok = await confirmBox(
+        approve
+          ? 'Approve this transfer? The bill will be marked paid for the amount shown.'
+          : 'Reject this transfer? The resident will need to submit a new claim.',
+        {
+          title: approve ? 'Approve transfer' : 'Reject transfer',
+          ok: approve ? 'Approve' : 'Reject',
+          danger: !approve,
+        },
+      );
+      if (!ok) return;
+      await api(`/api/bills/transfers/${encId(ds.id)}/decision`, { approve });
+      toast(approve ? 'Transfer approved.' : 'Transfer rejected.');
+      await Promise.all([loadLazy('transfers'), reload()]);
+    },
   });
   mount(root, html`${head}${loading()}`);
   await reload();

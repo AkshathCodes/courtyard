@@ -1,5 +1,7 @@
 // Isolated synthetic data. Use only a disposable PostgreSQL instance.
 import pg from 'pg';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { build } from '../app.js';
@@ -11,7 +13,7 @@ const schema = 'bench_' + randomUUID().replaceAll('-', '');
 const client = new pg.Client({ connectionString: source });
 await client.connect();
 await client.query('CREATE SCHEMA ' + schema);
-let app;
+let app, replica;
 try {
   const url = new URL(source);
   url.searchParams.set('options', '-c search_path=' + schema);
@@ -88,6 +90,50 @@ try {
     payload: { id: 1 },
     headers: { 'x-courtyard': '1' },
   });
+  replica = fork(new URL('./replica.js', import.meta.url));
+  const ready = once(replica, 'message', { signal: AbortSignal.timeout(20000) });
+  replica.send(String(url));
+  const [second] = await ready;
+  const headers = {
+    cookie: 'courtyard=' + session.cookies[0].value,
+    'x-courtyard': '1',
+    'content-type': 'application/json',
+  };
+  const live = await fetch(second + '/api/alerts/live', { headers, signal: AbortSignal.timeout(12000) });
+  const stream = live.body.pipeThrough(new TextDecoderStream()).getReader();
+  try {
+    assert.match((await stream.read()).value, /event: ready/);
+    await app.notify(app.db, 1, 1, 'Interprocess notification', 'gate');
+    assert.equal((await stream.read()).value, 'data: refresh\n\n');
+    const alerts = await (await fetch(second + '/api/alerts', { headers })).json();
+    assert.equal(alerts[0].message, 'Interprocess notification');
+  } finally {
+    await stream.cancel();
+  }
+  console.log('Two Node processes: shared session and live notification confirmed');
+  const overlapping = await Promise.all(
+    Array.from({ length: 24 }, (_, i) =>
+      fetch((i % 2 ? second : origin) + '/api/bookings', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          amenity_id: 1,
+          date: '2099-10-20',
+          hour: 9 + (i % 2),
+          duration: 2,
+          weeks: 3,
+        }),
+      }),
+    ),
+  );
+  assert.equal(overlapping.filter((r) => r.status === 200).length, 1);
+  assert.equal(overlapping.filter((r) => r.status === 409).length, 23);
+  await Promise.all(overlapping.map((r) => r.text()));
+  const bookings = await db.query(
+    "SELECT count(*)::int AS n FROM amenity_bookings WHERE booking_date BETWEEN '2099-10-20' AND '2099-11-03'",
+  );
+  assert.equal(bookings.rows[0].n, 3);
+  console.log('24 overlapping series across two processes: 1 series of 3 saved, 23 conflicts');
   const outcomes = await Promise.all(
     Array.from({ length: 32 }, () =>
       app.inject({
@@ -103,7 +149,19 @@ try {
   assert.equal(outcomes.filter((x) => x.statusCode === 409).length, 31);
   console.log('32 simultaneous attempts: 1 booking, 31 conflicts');
 } finally {
-  await app?.close();
-  await client.query('DROP SCHEMA ' + schema + ' CASCADE');
-  await client.end();
+  try {
+    if (replica?.connected) {
+      const stopped = once(replica, 'exit', { signal: AbortSignal.timeout(12000) });
+      replica.send('stop');
+      const [code] = await stopped;
+      assert.equal(code, 0);
+    }
+  } finally {
+    if (replica?.connected) replica.kill();
+    app?.server.closeAllConnections();
+    await app?.close();
+    await client.query('DROP SCHEMA ' + schema + ' CASCADE');
+    await client.end();
+    console.log('Cleaned up both processes and the benchmark schema');
+  }
 }

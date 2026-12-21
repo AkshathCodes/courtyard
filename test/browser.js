@@ -9,13 +9,23 @@ const systemChrome = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 let browser;
 try {
   browser = await chromium.launch({ executablePath: existsSync(systemChrome) ? systemChrome : undefined });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
-  page.setDefaultTimeout(5000);
   const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  page.on('response', (r) => {
-    if (r.status() >= 400) errors.push(r.status() + ' ' + r.url());
-  });
+  async function localPage() {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 940 }, serviceWorkers: 'block' });
+    page.setDefaultTimeout(6000);
+    await page.context().route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin === address || ['data:', 'blob:'].includes(url.protocol)) return route.continue();
+      errors.push('External browser request blocked: ' + url.origin);
+      return route.abort();
+    });
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('response', (r) => {
+      if (r.status() >= 400) errors.push(r.status() + ' ' + r.url());
+    });
+    return page;
+  }
+  const page = await localPage();
   await page.goto(address);
   await page.locator('.stat').first().waitFor();
   await page.evaluate(() => document.fonts.ready);
@@ -25,7 +35,7 @@ try {
     await page.goto(address + '/#' + slug);
     const section = page.locator('.pg-' + slug);
     await section.locator('h1,h2').first().waitFor();
-    await page.waitForLoadState('networkidle');
+    await section.locator('.skel-wrap').first().waitFor({ state: 'hidden' });
     assert.doesNotMatch(
       await section.innerText(),
       /Couldn't load|Unexpected server error|undefined|Invalid Date|NaN|due by —/,
@@ -59,12 +69,16 @@ try {
         page.fill('#am-date', date),
       ]);
       await section.locator('[data-act=book]:enabled').first().click();
+      await page.fill('dialog [name=duration]', '2');
+      await page.fill('dialog [name=weeks]', '2');
+      await page.fill('dialog [name=comment]', 'Weekend practice');
       await page.click('dialog [type=submit]');
       await page.locator('dialog').waitFor({ state: 'detached' });
-      await page.waitForFunction(() => document.querySelectorAll('[data-act=cancel]').length >= 2);
+      await page.waitForFunction(() => document.querySelectorAll('[data-act=cancel]').length >= 3);
     }
     if (slug === 'help') {
       await page.click('[data-act=newReq]');
+      await page.check('dialog [name=urgent]');
       for (const [name, value] of Object.entries({
         title: 'Pool lamp',
         category: 'Electrical',
@@ -74,6 +88,7 @@ try {
         await page.fill('dialog [name=' + name + ']', value);
       await page.click('dialog [type=submit]');
       await section.getByText('Pool lamp').first().waitFor();
+      await section.getByText('Urgent', { exact: true }).first().waitFor();
     }
     if (slug === 'community') {
       await page.getByRole('tab', { name: 'Polls' }).click();
@@ -116,7 +131,106 @@ try {
   await page.goto(address + '/#help?location=East%20Pool');
   await page.locator('dialog [name=location]').waitFor();
   assert.equal(await page.inputValue('dialog [name=location]'), 'East Pool');
+  await page.keyboard.press('Escape');
+  await page.goto(address + '/#gate');
+  await page.locator('[data-act=new-pass]').first().waitFor();
+  const guard = await localPage();
+  await guard.request.post(address + '/api/demo', { data: { id: 3 }, headers: { 'x-courtyard': '1' } });
+  await guard.goto(address + '/#gate');
+  await guard.locator('[data-act=walkin]').first().click();
+  await guard.fill('dialog [name=visitor_name]', 'Jordan Lake');
+  await guard.fill('dialog [name=purpose]', 'Drop off');
+  await guard.selectOption('dialog [name=unit_id]', '1');
+  await guard.click('dialog [type=submit]');
+  await page.locator('[data-act=decide][data-decision=approve]').first().click();
+  await guard
+    .locator('.row')
+    .filter({ hasText: 'Jordan Lake' })
+    .locator('[data-act=check-in]')
+    .first()
+    .click();
+  await page
+    .locator('.row')
+    .filter({ hasText: 'Jordan Lake' })
+    .getByText('Checked in', { exact: false })
+    .first()
+    .waitFor();
+  await guard.close();
+  console.log('Live two-browser walk-in, resident approval and guard arrival passed without refresh');
+  const admin = await localPage();
+  await admin.request.post(address + '/api/demo', { data: { id: 2 }, headers: { 'x-courtyard': '1' } });
+  await admin.goto(address + '/#bills');
+  await admin.click('[data-tab=meters]');
+  for (const value of ['20', '23']) {
+    await admin.locator('[data-act=meter-add]').first().click();
+    await admin.selectOption('dialog [name=unit_id]', '1');
+    await admin.selectOption('dialog [name=kind]', 'gas');
+    await admin.fill('dialog [name=reading]', value);
+    if (value === '20') await admin.fill('dialog [name=rate_cents]', '125');
+    await admin.click('dialog [type=submit]');
+    await admin.locator('dialog[open]').waitFor({ state: 'hidden' });
+  }
+  await page.goto(address + '/#bills');
+  const gas = page.locator('[data-act=open-bill]').filter({ hasText: 'gas meter' });
+  await gas.click();
+  await page.getByText('$3.75', { exact: true }).filter({ visible: true }).first().waitFor();
+  await page.click('dialog [data-act=transfer]');
+  await page.fill('dialog [name=reference]', 'DEMO-318');
+  await page.click('dialog [type=submit]');
+  await page
+    .locator('dialog')
+    .getByText(/awaiting verification/)
+    .waitFor();
+  await page.keyboard.press('Escape');
+  await admin.click('[data-tab=transfers]');
+  await admin.click('[data-act=decide][data-approve=true]');
+  await admin.getByRole('dialog').getByRole('button', { name: 'Approve', exact: true }).click();
+  await admin
+    .locator('[role=tabpanel]')
+    .getByText(/approved/i)
+    .first()
+    .waitFor();
+  await gas.click();
+  await page.click('dialog [data-act=receipt]');
+  await page
+    .locator('dialog')
+    .getByText(/DEMO-318/)
+    .first()
+    .waitFor();
+  await page.keyboard.press('Escape');
+  console.log('Meter usage, $3.75 claim, administrator approval and resident receipt passed');
+  const pdf = await page.pdf();
+  await admin.goto(address + '/#community');
+  await admin.click('#tab-documents');
+  await admin.locator('[data-act=new-doc]').first().click();
+  await admin.fill('dialog [name=title]', 'Meeting notes');
+  await admin.setInputFiles('#doc-file', { name: 'notes.pdf', mimeType: 'application/pdf', buffer: pdf });
+  await admin.click('dialog [type=submit]');
+  await admin.locator('.doc-link').filter({ hasText: 'Meeting notes' }).waitFor();
+  await page.goto(address + '/#community');
+  await page.click('#tab-documents');
+  const link = page.locator('.doc-link').filter({ hasText: 'Meeting notes' });
+  const response = await page.request.get(
+    await link.getAttribute('href').then((path) => new URL(path, address).href),
+  );
+  assert.equal(response.status(), 200);
+  assert.deepEqual(await response.body(), pdf);
+  await page.click('#tab-discussions');
+  const image = await page.screenshot({ clip: { x: 0, y: 0, width: 90, height: 90 } });
+  await page.locator('[data-act=new-discussion]').first().click();
+  await page.fill('dialog [name=title]', 'Community garden');
+  await page.fill('dialog [name=body]', 'A photo from our garden.');
+  await page.setInputFiles('dialog [name=photo]', {
+    name: 'garden.png',
+    mimeType: 'image/png',
+    buffer: image,
+  });
+  await page.click('dialog [type=submit]');
+  await page.waitForFunction(() => document.querySelector('img.disc-photo')?.naturalWidth === 90);
+  await admin.close();
+  console.log('PDF upload and exact download, discussion photo rendering passed');
   assert.deepEqual(errors, []);
+  console.log('External browser requests: 0');
   console.log('Browser passed: eight resident pages, mobile widths, persisted pass and vehicle lock');
 } finally {
   await browser?.close();

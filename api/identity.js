@@ -55,6 +55,8 @@ export function identity(app) {
   }
   const publicPaths = new Set(['/api/session', '/api/login', '/api/register', '/api/demo', '/api/logout']);
   app.decorateRequest('user', null);
+  app.decorateRequest('sessionKey', null);
+  app.decorateRequest('sessionExpires', null);
   app.addHook('preHandler', async (req) => {
     const path = req.routeOptions.url;
     if (!path?.startsWith('/api/') || path === '/api/bills/webhook') return;
@@ -65,15 +67,20 @@ export function identity(app) {
         fail(400, 'Expected a JSON object');
     }
     if (req.cookies.courtyard) {
+      req.sessionKey = token(req);
       req.user =
         (
           await db.query(
-            `SELECT u.id,u.name,u.email,m.role,m.unit_id,h.label AS unit,s.id AS site_id,s.name AS site,m.seen,m.listed
+            `SELECT u.id,u.name,u.email,t.expires,m.role,m.unit_id,h.label AS unit,s.id AS site_id,s.name AS site,m.seen,m.listed
         FROM sessions t JOIN users u ON u.id=t.user_id JOIN memberships m ON m.user_id=u.id AND m.unit_id=t.unit_id
         JOIN units h ON h.id=m.unit_id JOIN sites s ON s.id=h.site_id WHERE t.token=$1 AND t.expires>now()`,
             [token(req)],
           )
         ).rows[0] ?? null;
+      if (req.user) {
+        req.sessionExpires = req.user.expires;
+        delete req.user.expires;
+      }
     }
     if (!req.user && !publicPaths.has(path)) fail(401, 'Sign in to continue');
     if (req.params?.id && !/^[1-9]\d{0,9}$/.test(req.params.id)) fail(400, 'Invalid record');

@@ -154,3 +154,35 @@
   border-radius: var(--r-sm);
   padding: 12px;
 }
+.pg-community .row-main {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pg-community .doc-link {
+  overflow-wrap: anywhere;
+}
+.pg-community .file-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pg-community .file-name .ic {
+  flex: none;
+}
+.pg-community .disc-photo {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 10;
+  max-height: 220px;
+  object-fit: cover;
+  margin: 8px 0 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--mint-2);
+}
+.pg-community .thread .disc-photo {
+  max-height: 320px;
+}

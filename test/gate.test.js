@@ -20,6 +20,24 @@ test('resident preapproves visitor and guard audits entry and exit', async (t) =
   const exited = await call(3, 'POST', `/api/gate/passes/${pass.id}/check-out`);
   assert.equal(exited.event.event_type, 'check-out');
   assert.equal((await call(3, 'GET', '/api/gate/events')).length, 2);
+  assert.equal((await call(1, 'GET', '/api/gate/history'))[0].name, 'Alex Visitor');
+  assert.deepEqual(await call(5, 'GET', '/api/gate/history'), []);
+});
+
+test('resident can cancel an eligible pass but guard and other units cannot', async (t) => {
+  const call = await fixture(t);
+  const pass = await call(1, 'POST', '/api/gate/passes', {
+    ...window(),
+    visitor_name: 'Cancel me',
+    purpose: 'Visit',
+    pass_type: 'visitor',
+  });
+  await call(3, 'POST', `/api/gate/passes/${pass.id}/cancel`, {}, 403);
+  await call(5, 'POST', `/api/gate/passes/${pass.id}/cancel`, {}, 404);
+  assert.deepEqual(await call(1, 'POST', `/api/gate/passes/${pass.id}/cancel`, {}), {
+    id: pass.id,
+    status: 'cancelled',
+  });
 });
 
 test('guard walk-in awaits resident decision and denial blocks entry', async (t) => {
@@ -31,7 +49,9 @@ test('guard walk-in awaits resident decision and denial blocks entry', async (t)
     pass_type: 'visitor',
   });
   assert.equal(p.status, 'pending');
-  const decided = await call(1, 'POST', `/api/gate/passes/${p.id}/decision`, { decision: 'deny' });
+  const decided = await call(1, 'POST', `/api/gate/passes/${p.id}/decision`, {
+    decision: 'deny',
+  });
   assert.equal(decided.status, 'denied');
   await call(3, 'POST', `/api/gate/passes/${p.id}/check-in`, undefined, 400);
 });
@@ -91,6 +111,11 @@ test('guard records staff attendance check-in and check-out', async (t) => {
     (await call(1, 'GET', '/api/gate/staff-passes')).find((x) => x.id === pass.id).last_attendance,
     'check-out',
   );
+  assert.deepEqual(
+    (await call(1, 'GET', `/api/gate/staff-passes/${pass.id}/attendance`)).map((x) => x.event_type),
+    ['check-out', 'check-in'],
+  );
+  await call(5, 'GET', `/api/gate/staff-passes/${pass.id}/attendance`, undefined, 404);
   const alerts = await call.app.db.query(
     "SELECT message FROM alerts WHERE unit_id=1 AND page='gate' AND message LIKE 'Staff %' ORDER BY id",
   );
@@ -120,7 +145,10 @@ test('material photos are fetched separately and only by authorized units or gat
     payload: { id: 3 },
     headers: { 'x-courtyard': '1' },
   });
-  const image = await call.app.inject({ url, cookies: { courtyard: auth.cookies[0].value } });
+  const image = await call.app.inject({
+    url,
+    cookies: { courtyard: auth.cookies[0].value },
+  });
   assert.equal(image.headers['content-type'], 'image/png');
   assert.equal(image.rawPayload.toString('base64'), photo.split(',')[1]);
 });

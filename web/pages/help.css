@@ -21,6 +21,15 @@
   border-color: var(--green);
   color: var(--green-ink);
 }
+.pg-help .esc-next {
+  display: block;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.pg-help .esc-next.overdue {
+  color: var(--red);
+  font-weight: 600;
+}
 .pg-help .photo-flag {
   display: inline-flex;
   align-items: center;

@@ -4,9 +4,9 @@ GET /api/amenities?date=YYYY-MM-DD returns [{id,name,description,open_hour,close
 
 POST /api/amenities {name,description,open_hour,close_hour,requires_approval?,fee_cents?} is admin only; optional fields default to false and 0.
 
-GET /api/bookings returns current and recent [{id,name,date,hour,status,unit,fee_cents}], scoped to current unit and owner except admin.
+GET /api/bookings returns current and recent [{id,name,date,hour,duration,comment,status,unit,fee_cents}], scoped to current unit and owner except admin. Each row is one occurrence and fee_cents is the total fee for that occurrence (hourly fee times duration).
 
-POST /api/bookings {amenity_id,date,hour} returns {id,status}; status is pending for approval amenities and booked otherwise. Pending and booked bookings hold their slot. Admin POST /api/bookings/:id/decision {approve:boolean} returns {id,status,bill_id}; confirmation of a fee facility with or without admin approval creates an itemized due bill in the same transaction. Residents can cancel pending or unbilled booked reservations with POST /api/bookings/:id/cancel {}; bill-issued reservations require desk assistance.
+POST /api/bookings {amenity_id,date,hour,duration?,weeks?,comment?} returns {id,status,count}; duration defaults to 1 and ranges from 1 to 6 hours, weeks defaults to 1 and ranges from 1 to 12 including the first week, and comment is optional up to 400 characters. The response id/status identify the first occurrence and count is the number created. Each weekly occurrence is a separate booking with its own decision, cancellation, fee, and bill. The full series is atomic: an overlap or unavailable hour rejects every occurrence. Pending and booked duration ranges hold all covered hours. Admin POST /api/bookings/:id/decision {approve:boolean} returns {id,status,bill_id}; confirmation of a fee facility with or without admin approval creates an itemized due bill in the same transaction, with quantity equal to duration and hourly unit fee. Residents can cancel pending or unbilled booked reservations with POST /api/bookings/:id/cancel {}; bill-issued reservations require desk assistance.
 
 GET /api/vehicles returns [{id,owner_id,plate,model,locked,unit,history:[{direction,created_at}]}], scoped to current unit except guard/admin.
 

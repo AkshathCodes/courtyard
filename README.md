@@ -17,17 +17,19 @@ npm run demo
 
 Open [Courtyard on localhost](http://127.0.0.1:3000). The first visit opens Mira's fictional home. Use the account menu to switch roles or residences. The demo listens on loopback, uses a separate embedded database under `.data/demo` and only simulates payments. Use synthetic data.
 
-**Try one complete visit.** As a resident, open Gate and create a preapproval for a guest arriving now. Switch to the guard in the account menu, find the guest and check them in. Switch back to Mira and open the bell to see the arrival. The guard can check the guest out later.
+**Cost and privacy.** After package installation, the demo uses this computer for the web server, database, QR codes, fonts, icons, photo storage and live alerts. It needs no API keys, subscription, hosted database, payment processor or cloud account. The Chrome test rejects external browser requests. To operate locally with real accounts, use the empty installation below and leave Stripe credentials unset. Bank transfers happen outside Courtyard. The app records claims and approvals only. Hosting, hardware, network access and real payment processing can have separate costs. The local benchmark is no estimate of free hosting capacity.
+
+**Try one complete visit.** As a resident, open Gate and create a preapproval for a guest arriving now. Switch to the guard in the account menu, find the guest and check them in. Switch back to Mira and open the bell to see the arrival. The guard can check the guest out later. To test a walk-in live, open a second browser profile as the guard and register a visitor for A-402. With Gate open in both profiles, approve the request as Mira and record the arrival as the guard.
 
 ## What works
 
 | Area | Resident actions | Other roles |
 | --- | --- | --- |
-| [Gate](docs/gate.md) | Approve arrivals, show visitor QR passes, collect parcels, authorize household staff and material releases | Record walk-ins, inspect passes, log entry, exit and attendance |
-| [Vehicles and facilities](docs/amenities.md) | Lock vehicle access, inspect movements, reserve or cancel hourly slots | Log vehicle movement and school bus alerts, configure fees and approve requests |
-| [Bills](docs/bills.md) | See line items and payment history, pay in the demo or via configured Stripe Checkout, print receipts | Issue charges, record readings and send reminders |
-| [Help](docs/help.md) | Open a request from a facility QR, attach photos, comment, rate a fix or request a local service | Assign and resolve tickets, see escalations, manage providers and service orders |
-| [Community](docs/community.md) | Post discussions, join groups, reply, vote, RSVP, browse shared links and classifieds | Post notices and urgent updates, manage events and committee tasks |
+| [Gate](docs/gate.md) | Approve live arrivals, cancel visitor QR passes, collect parcels, review attendance and authorize material releases | Record walk-ins, inspect passes, log entry, exit and attendance |
+| [Vehicles and facilities](docs/amenities.md) | Lock vehicle access, inspect movements, book up to six hours at a time for up to twelve weeks | Log vehicle movement and school bus alerts, configure fees and approve requests |
+| [Bills](docs/bills.md) | Review usage and invoices, report bank transfers, use demo payments or configured Stripe Checkout and print receipts | Set meter rates, review the ledger, verify transfers and issue charges |
+| [Help](docs/help.md) | Open a request from a facility QR, mark it urgent, attach photos, comment, rate a fix or request a local service | Assign and resolve tickets, set category escalation schedules, manage providers and service orders |
+| [Community](docs/community.md) | Share photos with neighbors or group members, reply, vote, RSVP, download PDFs and browse classifieds | Post notices and urgent updates, manage events and committee tasks |
 | [Household](docs/core.md) | Switch homes, invite household members, opt into the directory | Add units, invite role-specific accounts and revoke memberships |
 
 See the [research and feature comparison](docs/research.md) for original product links, six open-source references and the differences from ANACITY. Courtyard is independent and unaffiliated. It is a working web implementation with a local demo. Physical access control, native push/SMS, regional banking and ERP integrations remain outside this release.

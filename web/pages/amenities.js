@@ -41,6 +41,32 @@ const localHint = (d) =>
   `Your local time: ${d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`;
 const HOUR_OPTS = Array.from({ length: 25 }, (_, h) => [h, h === 24 ? '24:00 UTC (midnight)' : utcHour(h)]);
 const fee = (c) => (Number(c) > 0 ? money(c) : 'Free');
+const MAX_HOURS = 6;
+const MAX_WEEKS = 12;
+/** Whole number within [lo, hi], otherwise null (blank and null inputs fail the range check). */
+const whole = (v, lo, hi) => {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= lo && n <= hi ? n : null;
+};
+/** "08:00 UTC to 10:00 UTC" for a booking starting at hour for dur hours. */
+const spanText = (date, hour, dur) => {
+  if (!dur) return '—';
+  const s = utc(date, hour),
+    e = utc(date, hour + dur);
+  return `${utcHour(hour)} to ${hh(e.getUTCHours())} UTC${e.getUTCDate() !== s.getUTCDate() ? ' (next day)' : ''}`;
+};
+/** Live total for one occurrence times hours times weeks. Never returns NaN. */
+const totalText = (feeCents, d, w) => {
+  const dn = whole(d, 1, MAX_HOURS),
+    wn = whole(w, 1, MAX_WEEKS);
+  if (!dn || !wn)
+    return { total: '—', detail: `Choose 1 to ${MAX_HOURS} hours and 1 to ${MAX_WEEKS} weeks.` };
+  const rate = Number(feeCents) > 0 ? `${money(feeCents)} × ` : '';
+  return {
+    total: fee((Number(feeCents) || 0) * dn * wn),
+    detail: `${rate}${dn} ${dn === 1 ? 'hour' : 'hours'} × ${wn} ${wn === 1 ? 'week' : 'weeks'}`,
+  };
+};
 
 export default async function render(root, ctx) {
   const role = ctx.user?.role;
@@ -118,7 +144,8 @@ export default async function render(root, ctx) {
     return html`<div class="row">
       <div class="row-main">
         <div class="row-title">${b.name}</div>
-        <div class="row-meta">${utcDate(b.date)} · <span class="num" title="${localHint(when)}">${utcHour(b.hour)}</span> · <span class="num">${fee(b.fee_cents)}</span>${isAdmin && b.unit ? html` · Unit ${b.unit}` : ''}</div>
+        <div class="row-meta">${utcDate(b.date)} · <span class="num" title="${localHint(when)}">${utcHour(b.hour)}</span>${Number(b.duration) > 0 ? html` · <span class="num">${Number(b.duration)} h</span>` : ''}${b.fee_cents != null ? html` · <span class="num" title="Fee for this booking">${fee(b.fee_cents)}</span>` : ''}${isAdmin && b.unit ? html` · Unit ${b.unit}` : ''}</div>
+        ${b.comment ? html`<p class="booking-note" title="${b.comment}">${b.comment}</p>` : ''}
         ${isRes && b.status === 'booked' && paid && upcoming ? html`<div class="row-meta">Invoice issued in Bills. Contact the desk to change it.</div>` : ''}
       </div>
       <div class="row-side">
@@ -170,9 +197,10 @@ export default async function render(root, ctx) {
           }),
         );
       const start = (b) => utc(b.date, b.hour).getTime();
+      const end = (b) => start(b) + (Number(b.duration) > 0 ? Number(b.duration) : 1) * HOUR_MS;
       const now = Date.now();
-      const up = all.filter((b) => start(b) + HOUR_MS > now).sort((a, b) => start(a) - start(b));
-      const past = all.filter((b) => start(b) + HOUR_MS <= now).sort((a, b) => start(b) - start(a));
+      const up = all.filter((b) => end(b) > now).sort((a, b) => start(a) - start(b));
+      const past = all.filter((b) => end(b) <= now).sort((a, b) => start(b) - start(a));
       const pend = isAdmin ? up.filter((b) => b.status === 'pending') : [];
       const rest = isAdmin ? up.filter((b) => b.status !== 'pending') : up;
       mount(
@@ -212,25 +240,65 @@ export default async function render(root, ctx) {
       const when = utc(state.date, hour),
         date = state.date;
       const paid = Number(a.fee_cents) > 0;
+      const first = totalText(a.fee_cents, 1, 1);
       const res = await modal({
         title: 'Confirm booking',
         body: html`<dl class="kv">
             <dt>Space</dt><dd>${a.name}</dd>
             <dt>Date</dt><dd>${utcDate(date)}</dd>
-            <dt>Time</dt><dd><span class="num">${utcHour(hour)} to ${utcHour(hour + 1)}</span></dd>
-            <dt>Fee</dt><dd class="num">${fee(a.fee_cents)}</dd>
+            <dt>Time</dt><dd><span class="num am-span">${spanText(date, hour, 1)}</span></dd>
+            <dt>Hourly fee</dt><dd class="num">${fee(a.fee_cents)}</dd>
             <dt>Approval</dt><dd>${a.requires_approval ? 'Required. An admin reviews the request first.' : 'Not needed. Confirmed instantly.'}</dd>
           </dl>
-          <p class="hint">${localHint(when)}.${paid ? ` An invoice for ${money(a.fee_cents)} is issued in Bills once the booking is confirmed.` : ''}</p>`,
+          <div class="grid2">
+            ${field({ label: 'Hours', name: 'duration', type: 'number', min: 1, max: MAX_HOURS, step: 1, value: 1, required: true, hint: `Whole hours, 1 to ${MAX_HOURS}.` })}
+            ${field({ label: 'Weeks', name: 'weeks', type: 'number', min: 1, max: MAX_WEEKS, step: 1, value: 1, required: true, hint: `Weekly, including this week. 1 to ${MAX_WEEKS}.` })}
+          </div>
+          ${field({ label: 'Comment', name: 'comment', type: 'textarea', rows: 2, attrs: 'maxlength="400"', hint: 'Optional. Visible to the building team.' })}
+          <div class="am-total"><span>Total</span><strong class="num am-total-val">${first.total}</strong></div>
+          <p class="hint am-detail">${first.detail}</p>
+          <p class="hint">Approval applies per occurrence. Each week is a separate booking that is approved or cancelled individually.</p>
+          <p class="hint">${localHint(when)}.${paid ? ' Each session is invoiced separately in Bills once it is confirmed.' : ''}</p>`,
         submit: a.requires_approval ? 'Request booking' : 'Book',
-        onSubmit: async () => api('/api/bookings', { amenity_id: a.id, date, hour }),
+        onOpen: (dlg, form) => {
+          const paint = () => {
+            const d = form.elements.duration.value;
+            const t = totalText(a.fee_cents, d, form.elements.weeks.value);
+            dlg.querySelector('.am-total-val').textContent = t.total;
+            dlg.querySelector('.am-detail').textContent = t.detail;
+            dlg.querySelector('.am-span').textContent = spanText(date, hour, whole(d, 1, MAX_HOURS));
+          };
+          form.addEventListener('input', paint);
+        },
+        onSubmit: async (d) => {
+          const duration = whole(d.duration, 1, MAX_HOURS),
+            weeks = whole(d.weeks, 1, MAX_WEEKS);
+          if (!duration) throw new Error(`Hours must be a whole number from 1 to ${MAX_HOURS}.`);
+          if (!weeks) throw new Error(`Weeks must be a whole number from 1 to ${MAX_WEEKS}.`);
+          const r = await api('/api/bookings', {
+            amenity_id: a.id,
+            date,
+            hour,
+            duration,
+            weeks,
+            comment: d.comment,
+          });
+          return r ?? true;
+        },
       });
       if (res == null) return;
-      toast(
-        res?.status === 'pending'
-          ? `Requested ${a.name} at ${utcHour(hour)}. Awaiting admin approval.`
-          : `Booked ${a.name} on ${utcDate(date, { weekday: undefined, year: undefined })} at ${utcHour(hour)}${paid ? '. Invoice issued in Bills.' : ''}`,
-      );
+      // The POST returns the first occurrence plus a count of weekly bookings created. Fall back to 1.
+      const n = Math.max(1, Math.floor(Number(res?.count)) || 1);
+      let msg;
+      if (res?.status === 'pending')
+        msg =
+          n > 1
+            ? `Requested ${n} weekly sessions. Awaiting admin approval.`
+            : `Requested ${a.name} at ${utcHour(hour)}. Awaiting admin approval.`;
+      else if (n > 1) msg = `Booked ${n} weekly sessions`;
+      else
+        msg = `Booked ${a.name} on ${utcDate(date, { weekday: undefined, year: undefined })} at ${utcHour(hour)}${paid ? '. Invoice issued in Bills.' : ''}`;
+      toast(msg);
       await loadAll();
     },
 

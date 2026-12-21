@@ -6,6 +6,7 @@ import QRCode from 'qrcode';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { connect } from './api/database.js';
+import { live } from './api/live.js';
 import { identity } from './api/identity.js';
 import * as gate from './api/gate.js';
 import * as bills from './api/bills.js';
@@ -97,6 +98,7 @@ export async function build({ demo = false, url, dataDir, publicUrl, testing = f
   await app.sql(await readFile(join(root, 'api/schema.sql'), 'utf8'));
   identity(app);
   for (const mod of modules) await mod.install(app);
+  await live(app, store, url);
   await app.tx(async (db) => {
     const first = await db.query(
       'INSERT INTO instance VALUES(true,$1) ON CONFLICT DO NOTHING RETURNING demo',

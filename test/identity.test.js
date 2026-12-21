@@ -87,9 +87,9 @@ test('signed Stripe test events require matching paid USD amount and are idempot
   await app.db.query(
     "INSERT INTO bill_payments(bill_id,amount_cents,status,method,reference) VALUES(1,4500,'pending','stripe','session_1')",
   );
-  const send = async (change = {}, valid = true) => {
+  const send = async (change = {}, valid = true, type = 'checkout.session.completed') => {
     const payload = JSON.stringify({
-      type: 'checkout.session.completed',
+      type,
       data: {
         object: {
           id: 'session_1',
@@ -117,6 +117,27 @@ test('signed Stripe test events require matching paid USD amount and are idempot
   assert.equal((await send()).statusCode, 200);
   assert.equal((await send()).statusCode, 200);
   assert.equal(await balance(), 4500);
+  await app.db.query(
+    "INSERT INTO bills(unit_id,period,due_date,total_cents) VALUES(1,'June',CURRENT_DATE,4500)",
+  );
+  await app.db.query(
+    "INSERT INTO bill_payments(bill_id,amount_cents,status,method,reference) VALUES(2,4500,'pending','stripe','session_2')",
+  );
+  const expired = {
+    id: 'session_2',
+    metadata: { bill_id: '2' },
+    payment_status: 'unpaid',
+    status: 'expired',
+  };
+  const expire = (fields) => send(fields, true, 'checkout.session.expired');
+  await expire({ ...expired, metadata: { bill_id: '1' } });
+  await expire({ ...expired, id: 'session_1', metadata: { bill_id: '1' } });
+  const states = async () =>
+    (await app.db.query('SELECT status FROM bill_payments ORDER BY id')).rows.map((p) => p.status);
+  assert.deepEqual(await states(), ['succeeded', 'pending']);
+  await expire(expired);
+  await expire(expired);
+  assert.deepEqual(await states(), ['succeeded', 'expired']);
 });
 
 test('desk search and cross-unit management keep site boundaries', async (t) => {

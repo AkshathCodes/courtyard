@@ -42,6 +42,7 @@ export async function connect({ url, dataDir }) {
   });
   return {
     db: wrap(local),
+    listen: (topic, cb) => local.listen(topic, cb),
     sql: (sql) => local.exec(sql),
     close: () => local.close(),
     tx: (fn) => local.transaction((client) => fn(wrap(client))),

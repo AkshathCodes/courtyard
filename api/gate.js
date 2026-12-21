@@ -199,6 +199,33 @@ export async function install(app) {
   }
   app.post('/api/gate/passes/:id/check-in', (req) => gateVisit(req, 'check-in'));
   app.post('/api/gate/passes/:id/check-out', (req) => gateVisit(req, 'check-out'));
+  app.post('/api/gate/passes/:id/cancel', async (req) => {
+    app.allow(req, 'resident');
+    const id = Number(req.params.id);
+    return app.tx(async (db) => {
+      const pass = await row(db, 'SELECT * FROM gate_passes WHERE id=$1 AND site_id=$2 FOR UPDATE', [
+        id,
+        req.user.site_id,
+      ]);
+      if (!pass || pass.unit_id !== Number(req.user.unit_id)) app.fail(404, 'Pass not found');
+      if (pass.status !== 'approved' || pass.checked_in_at || Date.parse(pass.valid_until) <= Date.now())
+        app.fail(400, 'Only an unexpired pass that has not checked in can be cancelled');
+      const cancelled = await row(
+        db,
+        "UPDATE gate_passes SET status='cancelled' WHERE id=$1 AND status='approved' AND checked_in_at IS NULL RETURNING id,status",
+        [id],
+      );
+      if (!cancelled) app.fail(400, 'Pass cannot be cancelled');
+      await app.notify(
+        db,
+        req.user.site_id,
+        pass.unit_id,
+        `Guest pass cancelled: ${pass.visitor_name}`,
+        'gate',
+      );
+      return cancelled;
+    });
+  });
   app.get('/api/gate/events', async (req) => {
     guard(req);
     return (
@@ -330,6 +357,39 @@ export async function install(app) {
     return (
       await app.db.query(
         "SELECT p.*,CASE WHEN a.event_type='check-in' THEN a.created_at END AS checked_in_at,a.event_type AS last_attendance,a.created_at AS last_attendance_at FROM gate_staff_passes p LEFT JOIN LATERAL (SELECT event_type,created_at FROM gate_staff_attendance WHERE staff_pass_id=p.id ORDER BY id DESC LIMIT 1) a ON true WHERE p.site_id=$1 AND ($2 OR p.unit_id=$3) ORDER BY p.id DESC LIMIT 100",
+        [req.user.site_id, all, req.user.unit_id],
+      )
+    ).rows;
+  });
+  app.get('/api/gate/staff-passes/:id/attendance', async (req) => {
+    app.allow(req, 'resident', 'guard', 'admin');
+    const pass = await row(app.db, 'SELECT unit_id FROM gate_staff_passes WHERE id=$1 AND site_id=$2', [
+      Number(req.params.id),
+      req.user.site_id,
+    ]);
+    if (!pass || (req.user.role === 'resident' && pass.unit_id !== Number(req.user.unit_id)))
+      app.fail(404, 'Staff pass not found');
+    return (
+      await app.db.query(
+        'SELECT id,event_type,created_at FROM gate_staff_attendance WHERE staff_pass_id=$1 AND site_id=$2 ORDER BY id DESC LIMIT 100',
+        [Number(req.params.id), req.user.site_id],
+      )
+    ).rows;
+  });
+  app.get('/api/gate/history', async (req) => {
+    app.allow(req, 'resident', 'guard', 'admin');
+    const all = ['guard', 'admin'].includes(req.user.role);
+    return (
+      await app.db.query(
+        `
+      SELECT e.id,e.event_type,e.created_at,COALESCE(p.visitor_name,s.staff_name) AS name,
+        COALESCE(p.purpose,s.purpose,'') AS details
+      FROM gate_events e
+      LEFT JOIN gate_passes p ON p.id=e.pass_id
+      LEFT JOIN gate_staff_passes s ON s.id=e.staff_pass_id
+      WHERE e.site_id=$1 AND ($2 OR e.unit_id=$3)
+        AND (e.pass_id IS NOT NULL OR e.staff_pass_id IS NOT NULL)
+      ORDER BY e.id DESC LIMIT 100`,
         [req.user.site_id, all, req.user.unit_id],
       )
     ).rows;

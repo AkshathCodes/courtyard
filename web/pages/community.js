@@ -19,6 +19,7 @@ import {
   fmtDate,
   fmtDT,
   fromLocalInput,
+  fileToDataUrl,
   go,
 } from '../ui.js';
 
@@ -54,6 +55,14 @@ const pollOpt = (p, o, total) => {
     <span class="opt-top"><span>${mine ? icon('check') : ''}${o.label}</span><span class="num">${o.votes || 0} · ${pct}%</span></span>
     <span class="track" aria-hidden="true"><span class="fill" style="width:${pct}%"></span></span></button></li>`;
 };
+
+const MAX_FILE_BYTES = 1048576;
+const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const photoUrl = (id) => safeUrl(`${BASE}discussions/${encodeURIComponent(id)}/photo`);
+const discPhoto = (d) =>
+  d.has_photo === true && d.id != null
+    ? html`<img class="disc-photo" src="${photoUrl(d.id)}" alt="Photo shared in ${d.title || 'this discussion'}" loading="lazy">`
+    : '';
 
 const VIEWS = {
   notices: (rows, mgr) =>
@@ -118,6 +127,7 @@ const VIEWS = {
       <div class="row-main">
         <h3 class="row-title"><button type="button" class="link" data-act="thread" data-id="${d.id}" data-title="${d.title}" aria-haspopup="dialog">${d.title}</button></h3>
         <p class="body clamp">${d.body}</p>
+        ${discPhoto(d)}
         <p class="row-meta">${d.group_id != null ? html`<span class="badge tone-mint" title="Visible to group members only">${icon('users-round')}${groups.get(String(d.group_id)) || 'Group'}</span> ` : ''}${fmtDate(d.created_at)} ${who(d.created_by)}</p>
       </div>
       <div class="row-side"><span class="num">${d.reply_count ?? 0}</span><span class="muted">${(d.reply_count ?? 0) === 1 ? 'reply' : 'replies'}</span></div>
@@ -212,25 +222,32 @@ const VIEWS = {
 
   documents: (rows, mgr) =>
     stack(
-      bar('Documents', mgr ? btn('Add link', 'new-doc', 'link') : ''),
+      bar('Documents', mgr ? btn('Add document', 'new-doc', 'file-up') : ''),
       rows.length
         ? list(
             rows,
-            (x) => html`<li class="row">
+            (x) => {
+              const isFile = String(x.url ?? '').startsWith(BASE + 'documents/');
+              const name = x.filename
+                ? html`<p class="row-meta"><span class="file-name">${icon('file-text')}${x.filename}</span></p>`
+                : '';
+              return html`<li class="row">
       <div class="row-main">
-        <h3 class="row-title"><a href="${safeUrl(x.url)}" target="_blank" rel="noopener noreferrer">${x.title}<span class="sr-only"> (opens in a new tab)</span></a></h3>
+        <h3 class="row-title"><a class="doc-link" href="${safeUrl(x.url)}" ${isFile ? html`download="${x.filename || ''}"` : raw('target="_blank" rel="noopener noreferrer"')}>${x.title || x.filename || 'Untitled document'}<span class="sr-only"> ${isFile ? '(downloads the file)' : '(opens in a new tab)'}</span></a></h3>
         ${x.description ? html`<p class="body">${x.description}</p>` : ''}
+        ${name}
         <p class="row-meta">${fmtDate(x.created_at)} ${who(x.created_by)}</p>
       </div>
-      <div class="row-side">${icon('external-link')}</div>
-    </li>`,
+      <div class="row-side">${icon(isFile ? 'download' : 'external-link')}</div>
+    </li>`;
+            },
             'Documents',
           )
         : empty({
             icon: 'folder',
             title: 'No shared documents',
-            text: 'Useful links like bylaws, forms and guides appear here.',
-            action: mgr ? btn('Add link', 'new-doc', 'link') : '',
+            text: 'Bylaws, forms and guides, as PDFs or links, appear here.',
+            action: mgr ? btn('Add document', 'new-doc', 'file-up') : '',
           }),
     ),
 
@@ -290,13 +307,16 @@ export default async function render(root, ctx) {
     }
   };
   const done = (msg) => (ok) => ok && (toast(msg), show());
-  const create = ({ title, submit = 'Save', body, path, build = (d) => d, msg }) =>
+  const create = ({ title, submit = 'Save', body, path, build = (d) => d, prepare, onOpen, msg }) =>
     modal({
       title,
       submit,
       body,
-      onSubmit: async (d) => {
-        await api(path, clean(build(d)));
+      onOpen,
+      onSubmit: async (d, form) => {
+        // prepare may read files from the form (formToObj skips file inputs) and throws for inline errors.
+        const extra = prepare ? await prepare(d, form) : {};
+        await api(path, { ...clean(build(d)), ...extra });
       },
     }).then(done(msg));
 
@@ -308,7 +328,7 @@ export default async function render(root, ctx) {
       wide: true,
       submit: 'Reply',
       body: html`<div class="thread">
-        <article class="reply op"><p class="body">${disc?.body}</p><p class="row-meta">${disc?.group_id != null ? html`<span class="badge tone-mint">${groupNames().get(String(disc.group_id)) || 'Group'} · members only</span> ` : ''}${fmtDT(disc?.created_at)} ${who(disc?.created_by)}</p></article>
+        <article class="reply op"><p class="body">${disc?.body}</p>${disc ? discPhoto(disc) : ''}<p class="row-meta">${disc?.group_id != null ? html`<span class="badge tone-mint">${groupNames().get(String(disc.group_id)) || 'Group'} · members only</span> ` : ''}${fmtDT(disc?.created_at)} ${who(disc?.created_by)}</p></article>
         <h3 class="sec">${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}</h3>
         ${replies.length ? html`<ul class="replies" aria-label="Replies">${replies.map((x) => html`<li class="reply"><p class="body">${x.body}</p><p class="row-meta">${fmtDT(x.created_at)} ${who(x.created_by)}</p></li>`)}</ul>` : html`<p class="muted">No replies yet. Be the first.</p>`}
         ${field({ label: 'Your reply', name: 'body', type: 'textarea', required: true, rows: 3 })}
@@ -380,10 +400,17 @@ export default async function render(root, ctx) {
         submit: 'Post',
         msg: 'Discussion started',
         path: BASE + 'discussions',
-        body: html`${field({ label: 'Title', name: 'title', required: true, attrs: 'maxlength="200"' })}${field({ label: 'What do you want to talk about?', name: 'body', type: 'textarea', required: true, rows: 5, attrs: 'maxlength="2000"' })}
+        body: html`${field({ label: 'Title', name: 'title', required: true, attrs: 'maxlength="200"' })}${field({ label: 'What do you want to talk about?', name: 'body', type: 'textarea', required: true, rows: 5, attrs: 'maxlength="2000"' })}${field({ label: 'Photo', name: 'photo', type: 'file', hint: 'Optional. JPEG, PNG or WebP, up to 1 MB.', attrs: 'accept="image/jpeg,image/png,image/webp"' })}
           ${joined.length ? field({ label: 'Post to', name: 'group_id', type: 'select', value: '', options: [['', 'Everyone (public)'], ...joined.map((g) => [g.id, `${g.name} (members only)`])], hint: "Group posts are visible only to that group's members." }) : html`<p class="hint">Join or create a group to post just for its members.</p>`}`,
         // group_id is numeric when a group is chosen; omitted entirely for public posts.
         build: ({ group_id, ...d }) => (group_id ? { ...d, group_id: Number(group_id) } : d),
+        prepare: async (d, form) => {
+          const file = form.querySelector('input[type=file][name=photo]')?.files?.[0];
+          if (!file) return {};
+          if (!PHOTO_TYPES.includes(file.type)) throw new Error('Photo must be a JPEG, PNG or WebP image.');
+          if (file.size > MAX_FILE_BYTES) throw new Error('Photo must be 1 MB or smaller.');
+          return { photo: await fileToDataUrl(file) };
+        },
       });
     },
     'new-group': () =>
@@ -431,11 +458,48 @@ export default async function render(root, ctx) {
       }),
     'new-doc': () =>
       create({
-        title: 'Add shared link',
+        title: 'Add document',
         submit: 'Add',
-        msg: 'Link added',
+        msg: 'Document added',
         path: BASE + 'documents',
-        body: html`${field({ label: 'Title', name: 'title', required: true })}${field({ label: 'Link', name: 'url', type: 'url', required: true, placeholder: 'https://' })}${field({ label: 'Description', name: 'description', type: 'textarea', rows: 3 })}`,
+        body: html`${field({ label: 'Title', name: 'title', required: true })}
+          ${field({
+            label: 'Add as',
+            name: 'kind',
+            type: 'select',
+            required: true,
+            value: 'upload',
+            options: [
+              ['upload', 'Upload a PDF'],
+              ['link', 'Link to a web page'],
+            ],
+          })}
+          <div data-pane="upload"><div class="fld"><label for="doc-file">PDF file</label><input type="file" id="doc-file" name="file" accept="application/pdf" aria-describedby="doc-file-h"><small id="doc-file-h" class="hint">PDF only, up to 1 MB.</small></div></div>
+          <div data-pane="link">${field({ label: 'Link', name: 'url', type: 'url', required: true, placeholder: 'https://' })}</div>
+          ${field({ label: 'Description', name: 'description', type: 'textarea', rows: 3 })}`,
+        // Only the active pane is enabled, so hidden inputs are skipped by formToObj and by constraint validation.
+        onOpen: (dlg, form) => {
+          const kind = form.querySelector('[name=kind]');
+          const sync = () => {
+            for (const pane of form.querySelectorAll('[data-pane]')) {
+              const on = pane.dataset.pane === kind.value;
+              pane.hidden = !on;
+              for (const c of pane.querySelectorAll('input')) c.disabled = !on;
+            }
+          };
+          kind.addEventListener('change', sync);
+          sync();
+        },
+        build: ({ title, description, url, kind }) =>
+          kind === 'upload' ? { title, description } : { title, description, url },
+        prepare: async (d, form) => {
+          if (d.kind !== 'upload') return {};
+          const file = form.querySelector('input[type=file][name=file]')?.files?.[0];
+          if (!file) throw new Error('Choose a PDF to upload.');
+          if (file.type !== 'application/pdf') throw new Error('Only PDF files can be uploaded.');
+          if (file.size > MAX_FILE_BYTES) throw new Error('PDF must be 1 MB or smaller.');
+          return { filename: file.name, file: await fileToDataUrl(file) };
+        },
       }),
     'new-action': () =>
       create({

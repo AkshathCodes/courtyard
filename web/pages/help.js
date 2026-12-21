@@ -90,13 +90,67 @@ const statusBtn = (to, text, ic) =>
 const opBtn = (id, to, text, ic, cls = '') =>
   html`<button type="button" class="btn sm ${cls}" data-act="orderStatus" data-id="${id}" data-to="${to}">${icon(ic)}${text}</button>`;
 
-const reqRow = (r) => html`<div class="row">
+/** Escalation level badges for a ticket; '' when none. Missing fields mean level 0. */
+const escBadges = (t) => {
+  const lvl = Math.floor(Number(t.escalation_level)) || 0;
+  const parts = [];
+  if (lvl > 0) parts.push(badge(`Escalated · level ${lvl}`, 'red'));
+  else if (t.escalated) parts.push(badge('Escalated', 'red'));
+  return parts.length ? html`${parts}` : '';
+};
+/** Next escalation timing; '' when not scheduled or unparseable. */
+const escNext = (t) => {
+  if (t.next_escalation_at == null || t.next_escalation_at === '') return '';
+  const d = new Date(t.next_escalation_at);
+  if (isNaN(d)) return '';
+  return d.getTime() <= Date.now()
+    ? html`<span class="esc-next overdue">Escalation overdue · due ${fmtDT(d)}</span>`
+    : html`<span class="esc-next" title="${fmtDT(d)}">Escalates ${rel(d)}</span>`;
+};
+
+const reqRow = (r) => {
+  const next = escNext(r);
+  return html`<div class="row">
   <div class="row-main">
-    <div class="row-title"><button type="button" class="row-open" data-act="open" data-id="${r.id}">${r.title}</button> ${r.escalated ? badge('Escalated', 'red') : ''}${r.has_photo ? html`<span class="photo-flag">${icon('image')}<span class="sr-only">Has photo</span></span>` : ''}</div>
+    <div class="row-title"><button type="button" class="row-open" data-act="open" data-id="${r.id}">${r.title}</button> ${r.urgent === true ? badge('Urgent', 'red') : ''}${escBadges(r)}${r.has_photo ? html`<span class="photo-flag">${icon('image')}<span class="sr-only">Has photo</span></span>` : ''}</div>
     <div class="row-meta">${label(r.category)} · ${r.location} · ${rel(r.created_at)} · ${r.assigned_to ? `Assigned to ${r.assigned_to}` : 'Unassigned'}</div>
+    ${next ? html`<div class="row-meta">${next}</div>` : ''}
   </div>
   <div class="row-side">${badge(r.status)}</div>
 </div>`;
+};
+
+const hrsTxt = (h) => {
+  const n = Number(h);
+  if (!Number.isFinite(n)) return '—';
+  if (n < 1) return `${Math.round(n * 60)} min`;
+  return `${+n.toFixed(1)} h`;
+};
+const thresholds = (hs) => hs.map(hrsTxt).join(' → ');
+/** Validates "1, 4, 24" -> [1, 4, 24]. Throws Error with a user-facing message. */
+const parseHours = (s) => {
+  const parts = String(s ?? '')
+    .split(/[\s,]+/)
+    .filter(Boolean);
+  if (!parts.length) throw new Error('Enter one to three thresholds, e.g. 1, 4, 24.');
+  if (parts.length > 3) throw new Error('Use at most 3 thresholds.');
+  if (parts.some((p) => !/^\d+$/.test(p) || Number(p) < 1))
+    throw new Error('Thresholds must be whole hours greater than 0.');
+  const n = parts.map(Number);
+  for (let i = 1; i < n.length; i++)
+    if (n[i] <= n[i - 1])
+      throw new Error('Each threshold must be later than the one before it, e.g. 1, 4, 24.');
+  return n;
+};
+const policyRow = (p, admin) => {
+  const hs = Array.isArray(p.hours) ? p.hours : [];
+  return html`<div class="row">
+    <div class="row-main"><div class="row-title">${label(p.category)}</div>
+      <div class="row-meta">${hs.length ? thresholds(hs) : 'No thresholds set'}</div>
+      ${hs.length ? html`<div class="row-meta">Urgent: ${thresholds(hs.map((h) => Number(h) / 2))}</div>` : ''}</div>
+    ${admin ? html`<div class="row-side"><button type="button" class="btn sm" data-act="policyEdit" data-cat="${p.category}" aria-label="Edit ${label(p.category)} policy">${icon('pencil')}Edit</button></div>` : ''}
+  </div>`;
+};
 
 const providerRow = (p, role) => html`<div class="row">
   <div class="row-main"><div class="row-title">${p.name}</div>
@@ -142,8 +196,11 @@ function detailBody(t, role) {
       <div><strong>${c.name}</strong> <span class="muted">${rel(c.created_at)}</span></div>
       <p>${c.body}</p>${imgOrNone(c.photo, 'Photo attached to comment')}</div>`,
   );
+  const escB = escBadges(t),
+    escN = escNext(t);
   return html`<dl class="kv">
-      <dt>Status</dt><dd>${badge(t.status)} ${t.escalated ? badge('Escalated', 'red') : ''}</dd>
+      <dt>Status</dt><dd>${badge(t.status)} ${t.urgent === true ? badge('Urgent', 'red') : ''}</dd>
+      ${escB || escN ? html`<dt>Escalation</dt><dd>${escB}${escN}</dd>` : ''}
       <dt>Category</dt><dd>${label(t.category)}</dd>
       <dt>Location</dt><dd>${t.location}</dd>
       <dt>Reported</dt><dd>${fmtDT(t.created_at)}</dd>
@@ -163,12 +220,13 @@ export default async function render(root, ctx) {
   const role = ctx.user?.role;
   let tab = ctx.params?.get('tab') === 'services' ? 'services' : 'requests',
     status = '',
-    services = [];
+    services = [],
+    policies = [];
 
   const tabBtn = (k, text) =>
     html`<button type="button" role="tab" aria-selected="${String(tab === k)}" data-act="tab" data-tab="${k}">${text}</button>`;
   const shell = (inner) => html`${pageHead('Help', 'Report a problem, or book a local service.')}
-    <div class="seg" role="tablist" aria-label="Help sections">${tabBtn('requests', 'Requests')}${tabBtn('services', 'Local services')}</div>
+    <div class="seg" role="tablist" aria-label="Help sections">${tabBtn('requests', 'Requests')}${tabBtn('services', 'Local services')}${isStaff(role) ? tabBtn('policies', 'Escalation policies') : ''}</div>
     <div class="stack" id="help-body" role="tabpanel">${inner}</div>`;
 
   async function requestsView() {
@@ -234,9 +292,74 @@ export default async function render(root, ctx) {
       }`;
   }
 
+  /** Staff/admin escalation schedules. Fetched only when the tab is opened. */
+  async function policiesView() {
+    let list;
+    try {
+      list = await api('/api/help/policies');
+    } catch (e) {
+      return failed(e);
+    }
+    policies = Array.isArray(list) ? list : [];
+    const admin = role === 'admin';
+    return html`<p class="muted">Requests escalate at each threshold (hours open). Urgent requests escalate at half these hours.</p>
+      ${admin ? html`<div class="cluster"><button type="button" class="btn" data-act="policyNew">${icon('plus')}Add category</button></div>` : ''}
+      ${
+        policies.length
+          ? html`<div class="list">${policies.map((p) => policyRow(p, admin))}</div>`
+          : empty({
+              icon: 'clock',
+              title: 'No escalation policies yet',
+              text: admin
+                ? 'Add a category so its requests escalate on a schedule.'
+                : 'Your building team has not set any escalation schedules yet.',
+            })
+      }`;
+  }
+
+  /** Admin: add a category or edit thresholds. Saves, then reloads the view. */
+  function policyDialog(p) {
+    return modal({
+      title: p ? `Edit ${label(p.category)} policy` : 'Add escalation policy',
+      submit: 'Save policy',
+      body: html`${
+        p
+          ? field({
+              label: 'Category',
+              name: 'category',
+              required: true,
+              value: p.category,
+              attrs: 'readonly',
+            })
+          : field({
+              label: 'Category',
+              name: 'category',
+              required: true,
+              placeholder: 'e.g. Lift',
+              attrs: 'maxlength="40"',
+            })
+      }
+        ${field({ label: 'Thresholds (hours)', name: 'hours', required: true, value: p && Array.isArray(p.hours) ? p.hours.join(', ') : '', placeholder: 'e.g. 1, 4, 24', hint: 'Up to 3 whole hours, strictly increasing. Urgent requests use half.' })}`,
+      onSubmit: async (d) => {
+        const category = String(d.category || '').trim();
+        if (!category) throw new Error('Enter a category.');
+        const hours = parseHours(d.hours);
+        await api('/api/help/policies', { category, hours });
+        toast('Policy saved');
+        await draw();
+      },
+    });
+  }
+
   const draw = async () => {
     mount(root, shell(loading()));
-    mount(root, shell(tab === 'requests' ? await requestsView() : await servicesView()));
+    const body =
+      tab === 'policies' && isStaff(role)
+        ? await policiesView()
+        : tab === 'requests'
+          ? await requestsView()
+          : await servicesView();
+    mount(root, shell(body));
   };
 
   function newRequest(prefill = '') {
@@ -249,6 +372,7 @@ export default async function render(root, ctx) {
           <datalist id="help-cats">${CATEGORIES.map((c) => html`<option value="${c}"></option>`)}</datalist></div>
         ${field({ label: 'Location', name: 'location', required: true, value: prefill, placeholder: 'e.g. Block B, level 2' })}
         ${field({ label: 'Description', name: 'description', type: 'textarea', required: true, rows: 4 })}
+        ${field({ label: 'Urgent', name: 'urgent', type: 'checkbox', hint: 'Urgent requests escalate twice as fast.' })}
         ${photoBlock()}`,
       onOpen: wirePhoto,
       onSubmit: async (d, form) => {
@@ -406,6 +530,11 @@ export default async function render(root, ctx) {
     book: ({ id }) => book(id),
     addProvider: () => addProvider(),
     orderStatus: ({ id, to }) => orderStatus(id, to),
+    policyNew: () => policyDialog(null),
+    policyEdit: ({ cat }) => {
+      const p = policies.find((x) => x.category === cat);
+      return p ? policyDialog(p) : toast('Reload the list and try again.', 'err');
+    },
   });
 
   await draw();

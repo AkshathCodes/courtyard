@@ -1,11 +1,13 @@
 # Sessions and homes
 
-Fastify cookie sessions. API responses use JSON except QR and material images. Browser writes send JSON and the `X-Courtyard: 1` header. Use `{}` for empty actions. Errors {error:string}.
+Fastify cookie sessions. API responses use JSON except the alert stream, images, QR codes and file downloads. Browser writes send JSON and the `X-Courtyard: 1` header. Use `{}` for empty actions. Errors {error:string}.
 
 GET /api/session always returns {demo:boolean,user:null OR {id,name,email,role,unit_id,unit,site_id,site},homes:[{unit_id,unit,site,role}]}.
 
 POST /api/login {email,password}, /api/demo {id:1 through 5} (demo only), /api/switch {unit_id}, /api/register {name,email,password (12-128),code} invitation required, /api/logout {}. Refresh session afterwards. First visit demo auto-sign in Mira via /api/demo if no user. The account menu switches demo roles.
 
+
+GET /api/alerts/live opens an authenticated server-sent event stream. After `ready`, an ordinary message tells the browser to fetch alerts. A `gate` event refreshes the guard or administrator queue. On `expired`, close the stream and check the session. No personal data appears in the stream. Re-read the current state on reconnect.
 
 GET /api/alerts returns [{id,message,page,created_at,seen}] latest 50.
 

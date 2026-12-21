@@ -31,3 +31,20 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 CREATE INDEX IF NOT EXISTS alerts_unit ON alerts(site_id,unit_id,id DESC);
 CREATE TABLE IF NOT EXISTS instance (singleton boolean PRIMARY KEY CHECK(singleton), demo boolean NOT NULL);
+
+CREATE OR REPLACE FUNCTION courtyard_alert_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_TABLE_NAME = 'sessions' THEN
+    PERFORM pg_notify('courtyard_change', 'session-' || OLD.token);
+  ELSIF NEW.unit_id IS NULL THEN
+    PERFORM pg_notify('courtyard_change','site-' || NEW.site_id);
+  ELSE
+    PERFORM pg_notify('courtyard_change','unit-' || NEW.unit_id);
+  END IF;
+  RETURN NULL;
+END
+$$;
+CREATE OR REPLACE TRIGGER courtyard_insert_alert AFTER INSERT ON alerts
+  FOR EACH ROW EXECUTE FUNCTION courtyard_alert_change();
+CREATE OR REPLACE TRIGGER courtyard_revoke_session AFTER DELETE ON sessions
+  FOR EACH ROW EXECUTE FUNCTION courtyard_alert_change();

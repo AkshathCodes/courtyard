@@ -73,6 +73,9 @@
 .pg-bills .actions-row {
   margin-top: 16px;
 }
+.pg-bills .tr-amt {
+  margin: 12px 0 14px;
+}
 .pg-bills .items {
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
