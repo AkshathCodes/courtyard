@@ -15,6 +15,8 @@ export async function install(app) {
       valid_from timestamptz NOT NULL, valid_until timestamptz NOT NULL, checked_in_at timestamptz, checked_out_at timestamptz,
       created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    ALTER TABLE gate_passes ADD COLUMN IF NOT EXISTS code text NOT NULL DEFAULT gen_random_uuid()::text;
+    CREATE UNIQUE INDEX IF NOT EXISTS gate_passes_code_idx ON gate_passes(code);
     CREATE INDEX IF NOT EXISTS gate_passes_site_unit_idx ON gate_passes(site_id,unit_id,status);
     CREATE INDEX IF NOT EXISTS gate_passes_site_created_idx ON gate_passes(site_id,created_at DESC);
     CREATE TABLE IF NOT EXISTS gate_events (
@@ -73,6 +75,8 @@ export async function install(app) {
     return [new Date(a).toISOString(), new Date(b).toISOString()];
   };
   const row = async (db, sql, p) => (await db.query(sql, p)).rows[0];
+  // The code proves a visitor holds the pass, so only the home that shares it may read it.
+  const hideCode = ({ code, ...pass }) => pass;
   const createOpen = (req, table, open, sql, params) =>
     app.tx(async (db) => {
       // Serialize creation per home so simultaneous requests cannot exceed the limit.
@@ -92,12 +96,11 @@ export async function install(app) {
     app.allow(req, 'resident', 'guard', 'admin');
     const p = req.user,
       all = ['guard', 'admin'].includes(p.role);
-    return (
-      await app.db.query(
-        `SELECT * FROM gate_passes WHERE site_id=$1 AND ($2 OR unit_id=$3) AND (id=$4 OR ($4::integer IS NULL AND ((${openPass}) OR id IN (SELECT id FROM gate_passes WHERE site_id=$1 AND ($2 OR unit_id=$3) ORDER BY created_at DESC LIMIT 100)))) ORDER BY created_at DESC`,
-        [p.site_id, all, p.unit_id, req.query.id ?? null],
-      )
-    ).rows;
+    const { rows } = await app.db.query(
+      `SELECT * FROM gate_passes WHERE site_id=$1 AND ($2 OR unit_id=$3) AND (id=$4 OR code=$5 OR ($4::integer IS NULL AND $5::text IS NULL AND ((${openPass}) OR id IN (SELECT id FROM gate_passes WHERE site_id=$1 AND ($2 OR unit_id=$3) ORDER BY created_at DESC LIMIT 100)))) ORDER BY created_at DESC`,
+      [p.site_id, all, p.unit_id, req.query.id ?? null, req.query.code ?? null],
+    );
+    return all ? rows.map(hideCode) : rows;
   });
   app.post('/api/gate/passes', async (req) => {
     app.allow(req, 'resident');
@@ -150,7 +153,7 @@ export async function install(app) {
       ],
     );
     await app.notify(app.db, req.user.site_id, u, 'A visitor is waiting for approval', 'gate');
-    return pass;
+    return hideCode(pass);
   });
   app.post('/api/gate/passes/:id/decision', async (req) => {
     const b = req.body || {},
@@ -181,7 +184,7 @@ export async function install(app) {
       b.decision === 'approve' ? 'Visitor approved' : 'Visitor denied',
       'gate',
     );
-    return result;
+    return hideCode(result);
   });
   async function gateVisit(req, kind) {
     guard(req);
@@ -215,7 +218,7 @@ export async function install(app) {
         [req.user.site_id, p.unit_id, req.user.id, id, kind],
       );
       await app.notify(db, req.user.site_id, p.unit_id, `Guest ${kind}: ${p.visitor_name}`, 'gate');
-      return { pass: changed, event };
+      return { pass: hideCode(changed), event };
     });
   }
   app.post('/api/gate/passes/:id/check-in', (req) => gateVisit(req, 'check-in'));

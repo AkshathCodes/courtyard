@@ -4,7 +4,8 @@ All endpoints are under `/api/gate`. Authenticated site membership is required.
 
 The pass, staff pass and material lists return every open record plus the latest 100 of any status. A home can hold 50 open records of each kind. Creating another returns 409.
 
-- `GET /passes` returns passes visible to the resident's unit or all site passes for a guard/admin. Each item: `{id, visitor_name, phone, purpose, pass_type, status, valid_from, valid_until, unit_id, created_by, checked_in_at, checked_out_at}`.
+- `GET /passes` returns passes visible to the resident's unit or all site passes for a guard/admin. Each item: `{id, visitor_name, phone, purpose, pass_type, status, valid_from, valid_until, unit_id, created_by, checked_in_at, checked_out_at}`. Residents also receive `code`, a random value that only their home can read.
+- `GET /passes?code=...` returns the pass with that code, or an empty list. The visitor QR contains `courtyard-pass:` followed by the code, and the gate scanner accepts nothing else. Pass numbers are sequential, so a number alone does not identify a visitor.
 - `POST /passes` resident creates a preapproval for their unit. Body: `{visitor_name, phone?, purpose, pass_type: "visitor"|"delivery", valid_from, valid_until}`. Returns the pass. The start may be scheduled up to 30 days ahead; duration is at most 24 hours.
 - `POST /walk-ins` guard records an arriving walk-in. Body: `{visitor_name, phone?, purpose, pass_type: "visitor"|"delivery", unit_id}`. Returns a pending pass; resident can approve/deny it.
 - `POST /passes/:id/decision` resident of the pass unit or admin decides. Body: `{decision: "approve"|"deny", valid_until?}`. Approval creates an expiring guest pass; the start may be scheduled up to 30 days ahead and duration is at most 24 hours.

@@ -26,7 +26,7 @@ Open [Courtyard on localhost](http://127.0.0.1:3000). The first visit opens Mira
 | Area | Resident actions | Other roles |
 | --- | --- | --- |
 | [Gate](docs/gate.md) | Approve live arrivals, cancel visitor QR passes, collect parcels, review attendance and authorize material releases | Record walk-ins, inspect passes, log entry, exit and attendance |
-| [Vehicles and facilities](docs/amenities.md) | Lock vehicle access, inspect movements, book up to six hours at a time for up to twelve weeks | Log vehicle movement and school bus alerts, configure fees and approve requests |
+| [Vehicles and facilities](docs/amenities.md) | Lock vehicle access, inspect movements, book up to six hours at a time for up to twelve weeks | Log vehicle movement and school bus alerts, configure fees, approve requests and vehicles |
 | [Bills](docs/bills.md) | Review usage and invoices, report bank transfers, use demo payments or configured Stripe Checkout and print receipts | Set meter rates, review the ledger, verify transfers and issue charges |
 | [Help](docs/help.md) | Open a request from a facility QR, mark it urgent, attach photos, comment, rate a fix or request a local service | Assign and resolve tickets, set category escalation schedules, manage providers and service orders |
 | [Community](docs/community.md) | Share photos with neighbors or group members, reply, vote, RSVP, download PDFs and browse classifieds | Post notices and urgent updates, manage events and committee tasks |

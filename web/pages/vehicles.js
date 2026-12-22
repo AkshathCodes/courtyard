@@ -25,7 +25,8 @@ const newestFirst = (a, b) => new Date(b.created_at) - new Date(a.created_at);
 export default async function render(root, ctx) {
   const role = ctx.user?.role;
   const owner = role === 'resident';
-  const ops = role === 'guard' || role === 'admin';
+  const admin = role === 'admin';
+  const ops = role === 'guard' || admin;
   const state = { vehicles: [], units: [], q: '', ready: false };
   const box = (sel) => root.querySelector(sel);
   const find = (id) => state.vehicles.find((v) => String(v.id) === String(id));
@@ -67,17 +68,26 @@ export default async function render(root, ctx) {
         ${hist.length > 3 ? html`<button type="button" class="btn ghost sm" data-act="history" data-id="${v.id}">${icon('history')}History</button>` : ''}
       </div>
       <div class="row-side">
-        ${badge(locked ? 'Locked' : 'Free to move', locked ? 'red' : 'green')}
+        ${v.approved ? badge(locked ? 'Locked' : 'Free to move', locked ? 'red' : 'green') : badge('Awaiting approval', 'amber')}
         <div class="cluster">
           ${
-            owner && v.owner_id === ctx.user.id
-              ? html`<button type="button" class="btn sm" data-act="lock" data-id="${v.id}" data-locked="${locked ? 'true' : 'false'}"
-              aria-label="${locked ? 'Unlock' : 'Lock'} ${v.plate}">${icon(locked ? 'lock-open' : 'lock')}${locked ? 'Unlock' : 'Lock'}</button>
-            <button type="button" class="btn sm danger" data-act="remove" data-id="${v.id}" aria-label="Remove ${v.plate}">${icon('trash-2')}Remove</button>`
+            admin && !v.approved
+              ? html`<button type="button" class="btn sm primary" data-act="approve" data-id="${v.id}" aria-label="Approve ${v.plate}">${icon('check')}Approve</button>`
               : ''
           }
           ${
-            ops
+            owner && v.approved && v.owner_id === ctx.user.id
+              ? html`<button type="button" class="btn sm" data-act="lock" data-id="${v.id}" data-locked="${locked ? 'true' : 'false'}"
+              aria-label="${locked ? 'Unlock' : 'Lock'} ${v.plate}">${icon(locked ? 'lock-open' : 'lock')}${locked ? 'Unlock' : 'Lock'}</button>`
+              : ''
+          }
+          ${
+            admin || (owner && v.owner_id === ctx.user.id)
+              ? html`<button type="button" class="btn sm danger" data-act="remove" data-id="${v.id}" aria-label="Remove ${v.plate}">${icon('trash-2')}Remove</button>`
+              : ''
+          }
+          ${
+            ops && v.approved
               ? html`<button type="button" class="btn sm" data-act="move" data-id="${v.id}" data-dir="in" ${locked ? raw('disabled') : ''} title="${moveTip}" aria-label="Mark ${v.plate} in">Mark in</button>
             <button type="button" class="btn sm" data-act="move" data-id="${v.id}" data-dir="out" ${locked ? raw('disabled') : ''} title="${moveTip}" aria-label="Mark ${v.plate} out">Mark out</button>`
               : ''
@@ -194,14 +204,27 @@ export default async function render(root, ctx) {
         title: 'Register vehicle',
         submit: 'Register',
         body: html`${field({ label: 'License plate', name: 'plate', required: true, placeholder: 'ABC 1234', attrs: 'autocapitalize="characters" maxlength="12"' })}
-          ${field({ label: 'Make and model', name: 'model', placeholder: 'e.g. Honda Civic' })}`,
+          ${field({ label: 'Make and model', name: 'model', placeholder: 'e.g. Honda Civic' })}
+          <p class="hint">An administrator approves each vehicle before the gate can use it.</p>`,
         onSubmit: async (d) => {
           await api('/api/vehicles', { plate: String(d.plate).toUpperCase().trim(), model: d.model });
           return true;
         },
       });
       if (res == null) return;
-      toast('Vehicle registered');
+      toast('Vehicle registered, awaiting approval');
+      await loadVehicles();
+    },
+
+    approve: async (ds) => {
+      const v = find(ds.id);
+      const ok = await confirmBox(
+        `Approve ${v.plate} for ${v.unit}? Check that the vehicle belongs to this home.`,
+        { title: 'Approve vehicle', ok: 'Approve', danger: false },
+      );
+      if (!ok) return;
+      await api(`/api/vehicles/${encodeURIComponent(ds.id)}/approve`, {});
+      toast('Vehicle approved');
       await loadVehicles();
     },
 
@@ -214,10 +237,13 @@ export default async function render(root, ctx) {
 
     remove: async (ds) => {
       const v = find(ds.id);
-      const ok = await confirmBox(`Remove ${v?.plate ?? 'this vehicle'} from your unit?`, {
-        title: 'Remove vehicle?',
-        ok: 'Remove',
-      });
+      const ok = await confirmBox(
+        `Remove ${v?.plate ?? 'this vehicle'} from ${admin ? v.unit : 'your unit'}?`,
+        {
+          title: 'Remove vehicle?',
+          ok: 'Remove',
+        },
+      );
       if (!ok) return;
       await api(`/api/vehicles/${encodeURIComponent(ds.id)}/remove`, {});
       toast('Vehicle removed');
