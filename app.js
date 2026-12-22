@@ -43,8 +43,15 @@ async function seed(db) {
   );
 }
 
-export async function build({ demo = false, url, dataDir, publicUrl, testing = false } = {}) {
-  const app = Fastify({ bodyLimit: 1450000 });
+export async function build({
+  demo = false,
+  url,
+  dataDir,
+  publicUrl,
+  trustProxy = false,
+  testing = false,
+} = {}) {
+  const app = Fastify({ bodyLimit: 1450000, trustProxy });
   const store = await connect({ url, dataDir });
   app.addHook('onClose', async () => store.close());
   Object.assign(app, {

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { fixture } from './fixture.js';
 import { build } from '../app.js';
 import { provision } from '../api/identity.js';
@@ -159,4 +160,99 @@ test('desk search and cross-unit management keep site boundaries', async (t) => 
   assert.equal((await call(1, 'GET', path)).length, 0);
   await call(2, 'POST', '/api/members/remove', { id: 5, unit_id: 2 });
   await call(5, 'GET', '/api/household', undefined, 401);
+});
+
+test('removing a member revokes their unused passes but leaves the household alone', async (t) => {
+  const call = await fixture(t);
+  const span = {
+    valid_from: new Date().toISOString(),
+    valid_until: new Date(Date.now() + 3600000).toISOString(),
+  };
+  const guest = { ...span, visitor_name: 'Guest', purpose: 'Visit', pass_type: 'visitor' };
+  const helper = { ...span, staff_name: 'Helper', purpose: 'Cleaning' };
+  const waiting = await call(5, 'POST', '/api/gate/passes', guest);
+  const inside = await call(5, 'POST', '/api/gate/passes', guest);
+  const staff = await call(5, 'POST', '/api/gate/staff-passes', helper);
+  const goods = await call(5, 'POST', '/api/gate/materials', { carrier: 'Van', description: 'Sofa' });
+  await call(3, 'POST', `/api/gate/passes/${inside.id}/check-in`);
+  await call.app.db.query("INSERT INTO memberships(user_id,unit_id,role) VALUES(1,2,'resident')");
+  await call(1, 'POST', '/api/switch', { unit_id: 2 });
+  const housemate = await call(1, 'POST', '/api/gate/passes', guest);
+
+  await call(2, 'POST', '/api/members/remove', { id: 5, unit_id: 2 });
+
+  await call(3, 'POST', `/api/gate/passes/${waiting.id}/check-in`, {}, 400);
+  await call(3, 'POST', `/api/gate/staff-passes/${staff.id}/check-in`, {}, 400);
+  await call(3, 'POST', `/api/gate/materials/${goods.id}/release`, {}, 400);
+  await call(3, 'POST', `/api/gate/passes/${inside.id}/check-out`);
+  await call(3, 'POST', `/api/gate/passes/${housemate.id}/check-in`);
+});
+
+test('removing a guard keeps the walk-ins they recorded', async (t) => {
+  const call = await fixture(t);
+  const visit = await call(3, 'POST', '/api/gate/walk-ins', {
+    unit_id: 1,
+    visitor_name: 'Nico',
+    purpose: 'Drop off',
+    pass_type: 'visitor',
+  });
+  await call(2, 'POST', '/api/members/remove', { id: 3, unit_id: 1 });
+  await call(1, 'POST', `/api/gate/passes/${visit.id}/decision`, { decision: 'approve' });
+});
+
+test('a removed member cannot rejoin with an earlier invitation', async (t) => {
+  const call = await fixture(t);
+  const email = 'former@example.test';
+  const invite = async () =>
+    (await call(2, 'POST', '/api/invite', { email, role: 'admin', unit_id: 2 })).code;
+  const [first, second] = [await invite(), await invite()];
+  const join = { name: 'Former', email, password: 'a local test passphrase' };
+  await call(0, 'POST', '/api/register', { ...join, code: first });
+  const { id } = (await call(2, 'GET', '/api/household')).members.find((m) => m.name === 'Former');
+  await call(2, 'POST', '/api/members/remove', { id, unit_id: 2 });
+  await call(0, 'POST', '/api/register', { ...join, code: second }, 400);
+  await call(0, 'POST', '/api/register', { ...join, code: await invite() });
+});
+
+test('login limit counts each client behind a trusted proxy and ignores spoofed addresses', async (t) => {
+  const app = await build({ demo: true, trustProxy: '10.0.0.1' });
+  t.after(() => app.close());
+  const attempts = async (remoteAddress, client) => {
+    const codes = [];
+    for (let i = 0; i < 16; i++)
+      codes.push(
+        (
+          await app.inject({
+            method: 'POST',
+            url: '/api/login',
+            remoteAddress,
+            headers: { 'x-courtyard': '1', 'x-forwarded-for': client(i) },
+            payload: {},
+          })
+        ).statusCode,
+      );
+    return codes.at(-1);
+  };
+  assert.equal(await attempts('10.0.0.1', (i) => '203.0.113.' + i), 400);
+  assert.equal(await attempts('10.0.0.1', () => '198.51.100.1'), 429);
+  assert.equal(await attempts('10.0.0.1', (i) => `192.0.2.${i}, 198.51.100.2`), 429);
+  assert.equal(await attempts('10.0.0.9', (i) => '192.0.2.' + i), 429);
+});
+
+test('external hosting refuses to start without a trusted proxy address', () => {
+  const { TRUST_PROXY, ...env } = process.env;
+  const run = spawnSync(process.execPath, ['server.js'], {
+    cwd: new URL('..', import.meta.url),
+    env: {
+      ...env,
+      HOST: '0.0.0.0',
+      PORT: '0',
+      DATABASE_URL: 'postgres://127.0.0.1:1/none',
+      PUBLIC_URL: 'https://homes.example.test',
+    },
+    encoding: 'utf8',
+    timeout: 20000,
+  });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /TRUST_PROXY/);
 });
