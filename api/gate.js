@@ -1,5 +1,11 @@
 import { image } from './image.js';
 
+// Open records always appear on the gate lists, so each home may hold only a limited number.
+const maxOpen = 50;
+const openPass = "status IN ('pending','approved') AND checked_out_at IS NULL AND valid_until>now()";
+const openStaff = "status='active' AND valid_until>now()";
+const openMaterial = "status='active' AND expires_at>now()";
+
 export async function install(app) {
   await app.sql(`
     CREATE TABLE IF NOT EXISTS gate_passes (
@@ -67,6 +73,19 @@ export async function install(app) {
     return [new Date(a).toISOString(), new Date(b).toISOString()];
   };
   const row = async (db, sql, p) => (await db.query(sql, p)).rows[0];
+  const createOpen = (req, table, open, sql, params) =>
+    app.tx(async (db) => {
+      // Serialize creation per home so simultaneous requests cannot exceed the limit.
+      await db.query('SELECT id FROM units WHERE id=$1 FOR UPDATE', [req.user.unit_id]);
+      const { count } = await row(
+        db,
+        `SELECT count(*)::int AS count FROM ${table} WHERE unit_id=$1 AND ${open}`,
+        [req.user.unit_id],
+      );
+      if (count >= maxOpen)
+        app.fail(409, `Your home already has ${maxOpen} open passes of this kind. Cancel one first.`);
+      return row(db, sql, params);
+    });
   const canUnit = (req, id) => req.user.role === 'admin' || Number(req.user.unit_id) === Number(id);
   const guard = (req) => app.allow(req, 'guard', 'admin');
   app.get('/api/gate/passes', async (req) => {
@@ -75,7 +94,7 @@ export async function install(app) {
       all = ['guard', 'admin'].includes(p.role);
     return (
       await app.db.query(
-        `SELECT * FROM gate_passes WHERE site_id=$1 AND ($2 OR unit_id=$3) AND ($4::integer IS NULL OR id=$4) ORDER BY created_at DESC LIMIT 100`,
+        `SELECT * FROM gate_passes WHERE site_id=$1 AND ($2 OR unit_id=$3) AND (id=$4 OR ($4::integer IS NULL AND ((${openPass}) OR id IN (SELECT id FROM gate_passes WHERE site_id=$1 AND ($2 OR unit_id=$3) ORDER BY created_at DESC LIMIT 100)))) ORDER BY created_at DESC`,
         [p.site_id, all, p.unit_id, req.query.id ?? null],
       )
     ).rows;
@@ -85,8 +104,10 @@ export async function install(app) {
     const b = req.body || {},
       [a, z] = dates(b.valid_from, b.valid_until, 30, 24);
     if (!['visitor', 'delivery'].includes(b.pass_type)) fail('Invalid pass_type');
-    return row(
-      app.db,
+    return createOpen(
+      req,
+      'gate_passes',
+      openPass,
       `INSERT INTO gate_passes(site_id,unit_id,created_by,visitor_name,phone,purpose,pass_type,status,valid_from,valid_until) VALUES($1,$2,$3,$4,$5,$6,$7,'approved',$8,$9) RETURNING *`,
       [
         req.user.site_id,
@@ -239,7 +260,7 @@ export async function install(app) {
     const all = ['guard', 'admin'].includes(req.user.role);
     return (
       await app.db.query(
-        'SELECT id,unit_id,carrier,description,photo IS NOT NULL AS has_photo,status,created_at FROM gate_materials WHERE site_id=$1 AND ($2 OR unit_id=$3) ORDER BY created_at DESC LIMIT 100',
+        `SELECT id,unit_id,carrier,description,photo IS NOT NULL AS has_photo,status,created_at FROM gate_materials WHERE site_id=$1 AND ($2 OR unit_id=$3) AND ((${openMaterial}) OR id IN (SELECT id FROM gate_materials WHERE site_id=$1 AND ($2 OR unit_id=$3) ORDER BY created_at DESC LIMIT 100)) ORDER BY created_at DESC`,
         [req.user.site_id, all, req.user.unit_id],
       )
     ).rows;
@@ -260,8 +281,10 @@ export async function install(app) {
     const b = req.body || {};
     if (b.photo !== undefined && !image(b.photo))
       fail('photo must be a JPEG, PNG or WebP data URL under 1 MB');
-    const p = await row(
-      app.db,
+    const p = await createOpen(
+      req,
+      'gate_materials',
+      openMaterial,
       'INSERT INTO gate_materials(site_id,unit_id,created_by,carrier,description,photo) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,unit_id,carrier,description,photo,status,created_at',
       [
         req.user.site_id,
@@ -356,7 +379,7 @@ export async function install(app) {
     const all = ['guard', 'admin'].includes(req.user.role);
     return (
       await app.db.query(
-        "SELECT p.*,CASE WHEN a.event_type='check-in' THEN a.created_at END AS checked_in_at,a.event_type AS last_attendance,a.created_at AS last_attendance_at FROM gate_staff_passes p LEFT JOIN LATERAL (SELECT event_type,created_at FROM gate_staff_attendance WHERE staff_pass_id=p.id ORDER BY id DESC LIMIT 1) a ON true WHERE p.site_id=$1 AND ($2 OR p.unit_id=$3) ORDER BY p.id DESC LIMIT 100",
+        `SELECT p.*,CASE WHEN a.event_type='check-in' THEN a.created_at END AS checked_in_at,a.event_type AS last_attendance,a.created_at AS last_attendance_at FROM gate_staff_passes p LEFT JOIN LATERAL (SELECT event_type,created_at FROM gate_staff_attendance WHERE staff_pass_id=p.id ORDER BY id DESC LIMIT 1) a ON true WHERE p.site_id=$1 AND ($2 OR p.unit_id=$3) AND ((${openStaff}) OR a.event_type='check-in' OR p.id IN (SELECT id FROM gate_staff_passes WHERE site_id=$1 AND ($2 OR unit_id=$3) ORDER BY id DESC LIMIT 100)) ORDER BY p.id DESC`,
         [req.user.site_id, all, req.user.unit_id],
       )
     ).rows;
@@ -398,8 +421,10 @@ export async function install(app) {
     app.allow(req, 'resident');
     const b = req.body || {},
       [a, z] = dates(b.valid_from, b.valid_until, 30, 720);
-    return row(
-      app.db,
+    return createOpen(
+      req,
+      'gate_staff_passes',
+      openStaff,
       'INSERT INTO gate_staff_passes(site_id,unit_id,created_by,staff_name,purpose,valid_from,valid_until) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *',
       [
         req.user.site_id,

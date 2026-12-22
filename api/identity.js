@@ -247,14 +247,30 @@ export function identity(app) {
     return app.tx(async (db) => {
       const r = await db.query(
         `DELETE FROM memberships m USING units h WHERE m.user_id=$1 AND m.unit_id=$2
-        AND h.id=m.unit_id AND h.site_id=$3 RETURNING m.user_id`,
+        AND h.id=m.unit_id AND h.site_id=$3 RETURNING m.role`,
         [id, unit_id, req.user.site_id],
       );
       if (!r.rowCount) fail(404, 'Unknown member');
       await db.query(
-        'DELETE FROM invitations WHERE issuer=$1 AND unit_id IN (SELECT id FROM units WHERE site_id=$2)',
+        `DELETE FROM invitations WHERE (issuer=$1 OR email=(SELECT email FROM users WHERE id=$1))
+        AND unit_id IN (SELECT id FROM units WHERE site_id=$2)`,
         [id, req.user.site_id],
       );
+      // Guards create walk-ins on behalf of a home, so only a resident's own passes are revoked.
+      if (r.rows[0].role === 'resident') {
+        await db.query(
+          "UPDATE gate_passes SET status='cancelled' WHERE created_by=$1 AND unit_id=$2 AND status IN ('pending','approved') AND checked_in_at IS NULL",
+          [id, unit_id],
+        );
+        await db.query(
+          "UPDATE gate_staff_passes SET status='revoked' WHERE created_by=$1 AND unit_id=$2 AND status='active'",
+          [id, unit_id],
+        );
+        await db.query(
+          "UPDATE gate_materials SET status='revoked' WHERE created_by=$1 AND unit_id=$2 AND status='active'",
+          [id, unit_id],
+        );
+      }
       return { ok: true };
     });
   });

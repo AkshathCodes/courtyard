@@ -22,6 +22,7 @@ Use process environment variables. The application does not read a dotenv file. 
 | PGPOOL_MAX | Maximum connections per process, default 12. Reserve one additional session per web process for LISTEN. Budget the sum across all replicas and workers below the database limit. |
 | HOST and PORT | Defaults are 127.0.0.1 and 3000. External binding requires PostgreSQL and an HTTPS public URL. Demo binds only to loopback and ignores DATABASE_URL. |
 | PUBLIC_URL | Browser-facing origin, for example `https://residents.example.org`, without a trailing slash. HTTPS enables secure cookies. Terminate TLS upstream. |
+| TRUST_PROXY | IP address or CIDR of the HTTPS proxy, comma separated for several. Required for external binding, default `loopback`. Login limits use the client address this proxy reports in `X-Forwarded-For`. List only proxies you control, and make sure they append to or replace that header. |
 | STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET | Set both in a secret manager alongside PUBLIC_URL to enable hosted card checkout in normal mode. Keep test and live environments separate. |
 | BENCH_DATABASE_URL | Disposable PostgreSQL test database with permission to create temporary schemas. Used only by the benchmark. |
 

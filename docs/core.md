@@ -21,6 +21,6 @@ POST /api/invite {email,role,unit_id} resident can invite resident own unit, adm
 
 POST /api/units {label} admin.
 
-POST /api/members/remove {id,unit_id} admin.
+POST /api/members/remove {id,unit_id} admin. Also deletes unused site invitations sent by or to the member. For a resident, revokes the visitor, staff and material passes they created for that home. Visitors and staff already inside can still be checked out.
 
 GET /api/qr?text=... SVG. Vendor resources /lucide.js (global lucide), /dm-sans.woff2 and /manrope.woff2 (variable), /jsqr.js (global jsQR). No CDN or external images. CSP self with data: images, inline styles allowed, NO inline scripts/onclick. Page slugs home,gate,vehicles,amenities,bills,help,community,household. Demo other users 2 admin,3 guard,4 staff,5 neighbor.

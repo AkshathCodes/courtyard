@@ -152,3 +152,54 @@ test('material photos are fetched separately and only by authorized units or gat
   assert.equal(image.headers['content-type'], 'image/png');
   assert.equal(image.rawPayload.toString('base64'), photo.split(',')[1]);
 });
+
+test('open passes stay on the gate lists however many newer records exist', async (t) => {
+  const call = await fixture(t);
+  const pass = { ...window(), visitor_name: 'Real guest', purpose: 'Visit', pass_type: 'visitor' };
+  const helper = { ...window(), staff_name: 'Nurse', purpose: 'Care' };
+  const lists = {
+    passes: await call(5, 'POST', '/api/gate/passes', pass),
+    'staff-passes': await call(5, 'POST', '/api/gate/staff-passes', helper),
+    materials: await call(5, 'POST', '/api/gate/materials', { carrier: 'Van', description: 'Sofa' }),
+  };
+  const onSite = await call(5, 'POST', '/api/gate/staff-passes', helper);
+  await call(3, 'POST', `/api/gate/staff-passes/${onSite.id}/check-in`);
+  await call(5, 'POST', `/api/gate/staff-passes/${onSite.id}/revoke`);
+  await call.app.sql(`
+    INSERT INTO gate_passes(site_id,unit_id,created_by,visitor_name,purpose,pass_type,status,valid_from,valid_until,created_at)
+      SELECT 1,1,1,'x','x','visitor','cancelled',now(),now()+interval '1 hour',now()+interval '1 minute' FROM generate_series(1,120);
+    INSERT INTO gate_staff_passes(site_id,unit_id,created_by,staff_name,purpose,status,valid_from,valid_until)
+      SELECT 1,1,1,'x','x','revoked',now(),now()+interval '1 hour' FROM generate_series(1,120);
+    INSERT INTO gate_materials(site_id,unit_id,created_by,carrier,description,status,created_at)
+      SELECT 1,1,1,'x','x','revoked',now()+interval '1 minute' FROM generate_series(1,120);`);
+  for (const [list, item] of Object.entries(lists)) {
+    const seen = await call(3, 'GET', '/api/gate/' + list);
+    assert.ok(
+      seen.some((x) => x.id === item.id),
+      list,
+    );
+    assert.ok(seen.length < 120, list + ' history stays bounded');
+    assert.ok(!(await call(1, 'GET', '/api/gate/' + list)).some((x) => x.id === item.id), list);
+  }
+  assert.ok((await call(3, 'GET', '/api/gate/staff-passes')).some((x) => x.id === onSite.id));
+});
+
+test('a home can hold at most 50 open passes of each kind', async (t) => {
+  const call = await fixture(t);
+  const bodies = {
+    passes: { ...window(), visitor_name: 'Guest', purpose: 'Visit', pass_type: 'visitor' },
+    'staff-passes': { ...window(), staff_name: 'Helper', purpose: 'Cleaning' },
+    materials: { carrier: 'Van', description: 'Sofa' },
+  };
+  for (const [list, body] of Object.entries(bodies)) {
+    const url = '/api/gate/' + list;
+    const made = [];
+    for (let i = 0; i < 49; i++) made.push(await call(5, 'POST', url, body));
+    const race = await Promise.all([1, 2].map(() => call(5, 'POST', url, body, [200, 409])));
+    assert.equal(race.filter((r) => r.id).length, 1, list);
+    await call(5, 'POST', `${url}/${made[0].id}/${list === 'passes' ? 'cancel' : 'revoke'}`);
+    await call(5, 'POST', url, body);
+    await call(5, 'POST', url, body, 409);
+    await call(1, 'POST', url, body);
+  }
+});

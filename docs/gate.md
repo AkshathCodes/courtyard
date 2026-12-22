@@ -2,6 +2,8 @@
 
 All endpoints are under `/api/gate`. Authenticated site membership is required.
 
+The pass, staff pass and material lists return every open record plus the latest 100 of any status. A home can hold 50 open records of each kind. Creating another returns 409.
+
 - `GET /passes` returns passes visible to the resident's unit or all site passes for a guard/admin. Each item: `{id, visitor_name, phone, purpose, pass_type, status, valid_from, valid_until, unit_id, created_by, checked_in_at, checked_out_at}`.
 - `POST /passes` resident creates a preapproval for their unit. Body: `{visitor_name, phone?, purpose, pass_type: "visitor"|"delivery", valid_from, valid_until}`. Returns the pass. The start may be scheduled up to 30 days ahead; duration is at most 24 hours.
 - `POST /walk-ins` guard records an arriving walk-in. Body: `{visitor_name, phone?, purpose, pass_type: "visitor"|"delivery", unit_id}`. Returns a pending pass; resident can approve/deny it.
