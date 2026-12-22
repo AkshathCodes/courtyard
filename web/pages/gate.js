@@ -101,7 +101,7 @@ export default async function render(root, ctx) {
   const seeLog = isGuard || isAdmin;
   const tabs = TABS.filter(([id]) => (id !== 'events' || seeLog) && (id !== 'history' || isRes));
   const asked = ctx.params?.get('tab');
-  const state = { tab: tabs.some(([id]) => id === asked) ? asked : 'passes', q: '', hl: null };
+  const state = { tab: tabs.some(([id]) => id === asked) ? asked : 'passes', q: '', hl: null, code: null };
   const cache = new Map(),
     mats = new Map();
   let units;
@@ -118,6 +118,7 @@ export default async function render(root, ctx) {
   const findPass = (v) => {
     state.q = String(v ?? '').trim();
     state.hl = state.q || null;
+    state.code = null;
     return draw();
   };
 
@@ -219,7 +220,7 @@ export default async function render(root, ctx) {
     if (!p) return;
     return modal({
       title: 'Your visitor pass',
-      body: html`<div class="qr"><img src="${safeUrl(qrUrl('courtyard-pass:' + p.id))}" width="220" height="220" alt="QR code for pass ${p.id}"></div>
+      body: html`<div class="qr"><img src="${safeUrl(qrUrl('courtyard-pass:' + p.code))}" width="220" height="220" alt="QR code for pass ${p.id}"></div>
         <dl class="kv"><dt>Visitor</dt><dd>${p.visitor_name}</dd><dt>Pass</dt><dd class="num">#${p.id}</dd><dt>Type</dt><dd>${label(p.pass_type)}</dd><dt>Valid</dt><dd>${fmtDT(p.valid_from)} → ${fmtDT(p.valid_until)}</dd><dt>Status</dt><dd>${badge(p.status)}</dd></dl>
         <p class="hint">Show this code at the gate. It works only during the valid window.</p>`,
     });
@@ -385,16 +386,20 @@ export default async function render(root, ctx) {
     });
     stop();
     if (found) {
-      toast('Pass scanned');
       state.tab = 'passes';
-      return findPass(found);
+      state.q = '';
+      state.hl = null;
+      state.code = found;
+      return draw();
     }
   };
 
   // ---- views (each returns trusted Raw HTML) ----
   async function passesView() {
     const all = listOf(
-      await quiet('/api/gate/passes' + (state.hl ? '?id=' + encodeURIComponent(state.hl) : '')),
+      await quiet(
+        '/api/gate/passes' + (state.code ? '?code=' + E(state.code) : state.hl ? '?id=' + E(state.hl) : ''),
+      ),
     );
     all.forEach((p) => cache.set(String(p.id), p));
     const now = Date.now();
@@ -427,7 +432,7 @@ export default async function render(root, ctx) {
         if (p.checked_in_at) b.push(btn('check-out', 'Check out', 'log-out', 'btn sm', { id: p.id }));
         else if (inWin) b.push(btn('check-in', 'Check in', 'log-in', 'btn sm primary', { id: p.id }));
       }
-      return html`<div class="row${state.hl ? ' hl' : ''}">
+      return html`<div class="row${state.hl || state.code ? ' hl' : ''}">
         <div class="row-main">
           <div class="row-title">${p.visitor_name || 'Visitor'} <span class="muted">· ${label(p.pass_type)}</span></div>
           <div class="row-meta">${p.purpose || 'No purpose given'} · ${fmtDT(p.valid_from)} → ${fmtDT(p.valid_until)}</div>
@@ -439,11 +444,18 @@ export default async function render(root, ctx) {
 
     const tools = html`<div class="cluster toolbar">${isRes ? btn('new-pass', 'New preapproval', 'plus', 'btn primary') : ''}${isGuard ? html`${btn('walkin', 'Record walk-in', 'user-plus', 'btn primary')}${btn('scan', 'Scan QR', 'scan-line')}` : ''}</div>`;
     const find = isGuard
-      ? html`<div class="cluster find">${field({ label: 'Find pass', name: 'q', type: 'search', value: state.q, placeholder: 'Pass number', attrs: 'data-change="find"' })}${state.hl ? iconBtn('clear-find', 'x', 'Clear pass search') : ''}</div>`
+      ? html`<div class="cluster find">${field({ label: 'Find pass', name: 'q', type: 'search', value: state.q, placeholder: 'Pass number', hint: 'Pass numbers can be guessed. Confirm the visitor by name or scan their QR code.', attrs: 'data-change="find"' })}${state.hl || state.code ? iconBtn('clear-find', 'x', 'Clear pass search') : ''}</div>`
       : '';
 
     let content;
-    if (!all.length) {
+    if (state.code && !rows.length) {
+      content = empty({
+        icon: 'search',
+        title: 'QR code not recognized',
+        text: 'This code does not match any pass here. Ask the resident to open the pass again, or record a walk-in.',
+        action: btn('clear-find', 'Show all passes', 'list'),
+      });
+    } else if (!all.length) {
       const e = isRes
         ? {
             title: 'No visitors yet',

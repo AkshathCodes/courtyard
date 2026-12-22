@@ -153,6 +153,33 @@ test('material photos are fetched separately and only by authorized units or gat
   assert.equal(image.rawPayload.toString('base64'), photo.split(',')[1]);
 });
 
+test('a visitor code is random, private to the home and the only thing a scan accepts', async (t) => {
+  const call = await fixture(t);
+  const body = { ...window(), visitor_name: 'Coded guest', purpose: 'Visit', pass_type: 'visitor' };
+  const pass = await call(1, 'POST', '/api/gate/passes', body);
+  const other = await call(1, 'POST', '/api/gate/passes', body);
+  assert.match(pass.code, /^[0-9a-f-]{36}$/);
+  assert.notEqual(pass.code, other.code);
+  const scan = (id, code) => call(id, 'GET', '/api/gate/passes?code=' + encodeURIComponent(code));
+  assert.deepEqual(
+    (await scan(3, pass.code)).map((x) => x.id),
+    [pass.id],
+  );
+  for (const guess of [String(pass.id), '', 'x', pass.code.slice(0, -1)])
+    assert.deepEqual(await scan(3, guess), [], guess);
+  assert.deepEqual(await scan(5, pass.code), []);
+  assert.equal((await call(1, 'GET', '/api/gate/passes')).find((x) => x.id === pass.id).code, pass.code);
+  for (const id of [2, 3])
+    assert.ok(
+      (await call(id, 'GET', '/api/gate/passes')).every((x) => !('code' in x)),
+      'role ' + id,
+    );
+  const walkIn = await call(3, 'POST', '/api/gate/walk-ins', { ...body, unit_id: 1 });
+  const decided = await call(2, 'POST', `/api/gate/passes/${walkIn.id}/decision`, { decision: 'approve' });
+  const entered = await call(3, 'POST', `/api/gate/passes/${pass.id}/check-in`);
+  for (const seen of [walkIn, decided, entered.pass]) assert.ok(!('code' in seen));
+});
+
 test('open passes stay on the gate lists however many newer records exist', async (t) => {
   const call = await fixture(t);
   const pass = { ...window(), visitor_name: 'Real guest', purpose: 'Visit', pass_type: 'visitor' };

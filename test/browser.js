@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 const app = await build({ demo: true, testing: true });
 const address = await app.listen({ host: '127.0.0.1', port: 0 });
 const systemChrome = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
-let browser;
+let browser, passQr, passNumber;
 try {
   browser = await chromium.launch({ executablePath: existsSync(systemChrome) ? systemChrome : undefined });
   const errors = [];
@@ -49,6 +49,11 @@ try {
       await section.getByText('Casey Rider', { exact: false }).first().waitFor();
       await page.reload();
       await page.getByText('Casey Rider', { exact: false }).first().waitFor();
+      const casey = section.locator('.row').filter({ hasText: 'Casey Rider' }).first();
+      await casey.locator('[data-act=show-pass]').click();
+      passQr = await page.locator('dialog .qr img').getAttribute('src');
+      passNumber = (await casey.locator('.num').innerText()).slice(1);
+      await page.keyboard.press('Escape');
     }
     if (slug === 'vehicles') {
       await section.locator('[data-act=lock]').first().click();
@@ -111,6 +116,31 @@ try {
   await page.click('[data-act=demo][data-id="3"]');
   await page.getByText('Now viewing as', { exact: false }).waitFor();
   await page.goto(address + '/#gate');
+  // Replace the camera with a canvas showing a QR image, then use the real scanner.
+  const scan = async (src) => {
+    await page.evaluate(async (src) => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const canvas = Object.assign(document.createElement('canvas'), { width: 400, height: 400 });
+      const paint = () => {
+        const g = canvas.getContext('2d');
+        g.fillStyle = '#fff';
+        g.fillRect(0, 0, 400, 400);
+        g.drawImage(img, 50, 50, 300, 300);
+      };
+      paint();
+      setInterval(paint, 50);
+      navigator.mediaDevices.getUserMedia = async () => canvas.captureStream(20);
+    }, src);
+    await page.locator('[data-act=scan]').click();
+  };
+  await scan('/api/qr?text=' + encodeURIComponent('courtyard-pass:' + passNumber));
+  await page.getByText('QR code not recognized').waitFor();
+  await scan(passQr);
+  await page.locator('.row.hl').filter({ hasText: 'Casey Rider' }).waitFor();
+  assert.equal(await page.locator('.row.hl').count(), 1);
+  console.log('Gate scanner refused a numbered code and found the pass from its real QR code');
   const checkIn = page.locator('[data-act=check-in]').first();
   await checkIn.click();
   await page.locator('[data-act=check-out]').first().waitFor();
@@ -199,6 +229,21 @@ try {
     .waitFor();
   await page.keyboard.press('Escape');
   console.log('Meter usage, $3.75 claim, administrator approval and resident receipt passed');
+  await page.goto(address + '/#vehicles');
+  await page.locator('[data-act=register]').first().click();
+  await page.fill('dialog [name=plate]', 'NEW 77');
+  await page.fill('dialog [name=model]', 'Hatchback');
+  await page.click('dialog [type=submit]');
+  await page.locator('.veh').filter({ hasText: 'NEW 77' }).getByText('Awaiting approval').waitFor();
+  await admin.goto(address + '/#vehicles');
+  const request = admin.locator('.veh').filter({ hasText: 'NEW 77' });
+  await request.locator('[data-act=approve]').click();
+  await admin.getByRole('dialog').getByRole('button', { name: 'Approve', exact: true }).click();
+  await request.locator('[data-act=move]').first().waitFor();
+  await request.locator('[data-act=remove]').click();
+  await admin.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
+  await request.waitFor({ state: 'detached' });
+  console.log('Vehicle registration, administrator approval and removal passed');
   const pdf = await page.pdf();
   await admin.goto(address + '/#community');
   await admin.click('#tab-documents');

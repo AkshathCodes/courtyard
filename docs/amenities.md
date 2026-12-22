@@ -8,11 +8,13 @@ GET /api/bookings returns current and recent [{id,name,date,hour,duration,commen
 
 POST /api/bookings {amenity_id,date,hour,duration?,weeks?,comment?} returns {id,status,count}; duration defaults to 1 and ranges from 1 to 6 hours, weeks defaults to 1 and ranges from 1 to 12 including the first week, and comment is optional up to 400 characters. The response id/status identify the first occurrence and count is the number created. Each weekly occurrence is a separate booking with its own decision, cancellation, fee, and bill. The full series is atomic: an overlap or unavailable hour rejects every occurrence. Pending and booked duration ranges hold all covered hours. Admin POST /api/bookings/:id/decision {approve:boolean} returns {id,status,bill_id}; confirmation of a fee facility with or without admin approval creates an itemized due bill in the same transaction, with quantity equal to duration and hourly unit fee. Residents can cancel pending or unbilled booked reservations with POST /api/bookings/:id/cancel {}; bill-issued reservations require desk assistance.
 
-GET /api/vehicles returns [{id,owner_id,plate,model,locked,unit,history:[{direction,created_at}]}], scoped to current unit except guard/admin.
+GET /api/vehicles returns [{id,owner_id,plate,model,locked,approved,unit,history:[{direction,created_at}]}], scoped to current unit except guard/admin.
 
 POST /api/vehicles {plate,model}, POST /api/vehicles/:id/lock {locked:boolean}, POST /api/vehicles/:id/move {direction:'in'|'out'} guard/admin only, locked blocks movement.
 
-POST /api/vehicles/:id/remove {} owner.
+New vehicles wait for approval. POST /api/vehicles/:id/approve {} admin. Until then a vehicle cannot be locked or moved, and it does not stop another home from registering the same plate. Only one vehicle per plate can be approved on a site, ignoring spaces and punctuation. Vehicles registered before approval was added stay approved.
+
+POST /api/vehicles/:id/remove {} owner or admin. Admin removal alerts the unit.
 
 POST /api/bus {unit_id,direction:'pickup'|'dropoff'} guard/admin alerts unit. Each write returns {id} or updated record.
 
